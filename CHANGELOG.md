@@ -2,11 +2,22 @@
 
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 
-## v2.7 — 02/12/2026 (bản hiện tại) — sửa các cảnh báo CodeQL
+## v2.8 — 02/12/2026 (bản hiện tại) — câu trả lời gọn + công cụ an toàn
+- Phân tích đề: bỏ câu “Bài giảng đã xử lý chưa nói rõ…” khi bước đó đã được giải thích có nguồn; chỉ thêm câu này
+  khi sau kiểm tra chéo không còn câu nào có nguồn.
+- Không còn chữ tiếng Anh “Lecturer/teacher” trong câu trả lời tiếng Việt (prompt + sửa tự động thành “thầy”).
+- `security_check.bat` / `app\security_check.py`: tự kiểm tra quyền admin, cổng mở ra mạng, biến môi trường Ollama,
+  quyền ghi thư mục, phiên bản Ollama/Git/Python so với bản mới nhất, lỗ hổng đã công bố của từng thư viện (PyPI/OSV).
+- `requirements-lock.txt` (tạo trên máy bằng `pip freeze`): cố định đúng bộ thư viện đang chạy ổn;
+  `setup.ps1` ưu tiên file này. Tên có dạng `requirements*.txt` để Dependabot theo dõi được.
+- README: thêm mục 7 “An toàn”.
+- Content-Type cố định (v2.7) còn chặn một rủi ro phụ: file .html/.svg lỡ nằm trong data\\ không còn được phục vụ như trang web chạy được trong app.
+
+## v2.7 — 02/12/2026 — sửa các cảnh báo CodeQL
 - Đường dẫn file trong URL được kiểm tra bằng chữ trước khi chạm ổ đĩa: chặn `..`, đường dẫn tuyệt đối và
   đường dẫn mạng `\\máy\thư-mục` (Windows có thể tự gửi mã băm mật khẩu tới máy đó). CodeQL #2–#5.
 - Content-Type lấy từ danh sách cố định theo đuôi file. CodeQL #1.
-- Regex tách từ giới hạn độ dài số mục (không chậm theo cấp số với chuỗi số dài); câu hỏi tối đa 3000 ký tự. CodeQL #6.
+- Regex tách từ giới hạn độ dài số mục (phòng xa: đo thực tế bản cũ cũng không chậm, nhưng CodeQL cảnh báo); câu hỏi tối đa 3000 ký tự. CodeQL #6.
 - Chặn trang lạ nhúng `<img>`/`<audio>` trỏ vào app (kiểm tra `Sec-Fetch-Site`).
 - `phien_am.bat`: tên file có `&`, `|`, `<`, `>` không còn bị chạy thành lệnh khi kéo thả.
 

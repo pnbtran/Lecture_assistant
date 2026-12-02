@@ -116,6 +116,28 @@ def has_loop(text: str) -> bool:
     return False
 
 
+NOT_COVERED = "Bài giảng đã xử lý chưa nói rõ về bước này."
+_EN_WORDS = [(re.compile(r"\bThe lecturer\b"), "Thầy"), (re.compile(r"\bthe lecturer\b"), "thầy"),
+             (re.compile(r"\bLecturer\b"), "Thầy"),
+             (re.compile(r"\blecturer\b"), "thầy"), (re.compile(r"\bTeacher\b"), "Thầy"),
+             (re.compile(r"\bteacher\b"), "thầy")]
+
+
+def vi_fixups(text: str) -> str:
+    """Sửa chữ tiếng Anh lọt vào câu trả lời tiếng Việt (vd 'Lecturer giải thích' -> 'Thầy giải thích')."""
+    for rx, rep_ in _EN_WORDS:
+        text = rx.sub(rep_, text)
+    return text
+
+
+def drop_contradiction(text: str) -> str:
+    """Bỏ câu 'chưa nói rõ' nếu câu trả lời đã có câu giải thích kèm nguồn [n] (tránh tự mâu thuẫn)."""
+    if NOT_COVERED[:-1].lower() in text.lower() and CITE_RE.search(text):
+        text = re.sub(r"\s*(?:Do đó,\s*|Vì vậy,\s*)?b" + re.escape(NOT_COVERED[1:-1]) + r"\.?", "", text,
+                      flags=re.IGNORECASE)
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
+
+
 def generate_guarded(prompt: str, max_tokens: int = 1200, **kw) -> str:
     """Sinh câu trả lời; nếu bị lặp vô tận thì sinh lại một lần với nhiệt độ cao hơn, rồi cắt phần lặp."""
     out = ollama_generate(prompt, max_tokens=max_tokens, **kw).strip()
@@ -505,7 +527,7 @@ def passage_text(c: dict) -> str:
 # 3. Tìm kiếm: nghĩa (bge-m3) + từ khoá (BM25), ghép bằng Reciprocal Rank Fusion
 # --------------------------------------------------------------------------- #
 
-TOKEN_RE = re.compile(r"\d{1,4}(?:\.\d{1,4}){1,4}(?!\d)|[A-Za-zÀ-ɏḀ-ỿ0-9]+|[А-Яа-яЁё]+")   # giới hạn độ dài: không bị chậm theo cấp số
+TOKEN_RE = re.compile(r"\d{1,4}(?:\.\d{1,4}){1,4}(?!\d)|[A-Za-zÀ-ɏḀ-ỿ0-9]+|[А-Яа-яЁё]+")   # giới hạn độ dài số mục (phòng xa theo cảnh báo CodeQL #6)
 TOKENIZER_VERSION = 2          # 2: giữ số mục kiểu "3.7" làm một từ khoá
 
 
@@ -991,7 +1013,7 @@ def answer(idx: Path, question: str, k: int = 8, lang: str = "vi", kinds: set[st
     t = time.time()
     raw = generate_guarded(prompt, max_tokens=1200)
     timings["answer"] = round(time.time() - t, 1)
-    fixed, used, bad = check_citations(normalize_citations(raw), len(hits))
+    fixed, used, bad = check_citations(normalize_citations(vi_fixups(raw)), len(hits))
     res = {"answer": fixed, "raw_answer": fixed, "used": used, "bad": bad, "hits": hits, "queries": queries,
            "timings": timings}
     if check:
@@ -1090,7 +1112,9 @@ Write in Vietnamese, plain text (no Markdown, no LaTeX):
 2. 2-6 sentences: how the lecturer explained this kind of step (method, formulas, conditions, order of
    actions, warnings). EVERY such sentence must end with [n] citations and say which lecture/date it is from.
    The lecturer did not solve this student's assignment: never say the lecture computed these numbers.
-3. If the SOURCES do not explain this step, write only: "Bài giảng đã xử lý chưa nói rõ về bước này."
+3. ONLY if you wrote no sentence in part 2 (the SOURCES do not explain this step at all), write instead:
+   "Bài giảng đã xử lý chưa nói rõ về bước này." Never write it after sentences that explain the step.
+Call the lecturer "thầy" in Vietnamese; never use English words such as "Lecturer" or "teacher".
    Never add sentences from your own knowledge or general advice (no "thường được dạy…", no "nên xem lại…").
 Keep key Russian terms in Russian CYRILLIC letters (never transliterate to Latin, e.g. write «формы
 собственных колебаний», not "formy sobstvennyh kolebanii") with a Vietnamese gloss in parentheses at first use.
@@ -1198,10 +1222,13 @@ def analyze_task(idx: Path, data: Path, name: str, subject: str | None = None, k
         prompt = TASK_PROMPT.format(today=fmt_date(date.today()), doc=docname, step=step[:1800],
                                     sources=build_sources(hits, max_chars=1500))
         raw = generate_guarded(prompt, max_tokens=700)
-        fixed, used, bad = check_citations(normalize_citations(raw), len(hits))
+        fixed, used, bad = check_citations(normalize_citations(drop_contradiction(vi_fixups(raw))), len(hits))
         item.update(answer=fixed, raw_answer=fixed, used=used)
         if check:                                 # chỉ giữ câu có nguồn đỡ; câu bị gỡ được đếm và báo
             verify_answer(item, sec["title"], strict=not keep_unsupported)
+            item["answer"] = drop_contradiction(item["answer"])
+            if not CITE_RE.search(item["answer"]) and NOT_COVERED[:-1].lower() not in item["answer"].lower():
+                item["answer"] = (item["answer"] + " " + NOT_COVERED).strip()
             if item.get("dropped"):
                 item["answer"] += f" [đã bỏ {item['dropped']} câu nguồn không xác nhận]"
         out.append(item)
