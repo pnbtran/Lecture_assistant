@@ -137,7 +137,10 @@ if (-not (Test-Path (Join-Path $tool "lecture_tool.py"))) {
         if (-not (Test-Path $venv)) { & py -3 -m venv $venv }
         $venvPy = Join-Path $venv "Scripts\python.exe"
         & $venvPy -m pip install --upgrade pip
-        & $venvPy -m pip install -r (Join-Path $Proj "requirements.txt")
+        # requirements-lock.txt = đúng bộ phiên bản đã chạy ổn (tạo bằng pip freeze); không có thì dùng requirements.txt
+        $lock = Join-Path $Proj "requirements-lock.txt"
+        if (Test-Path $lock) { & $venvPy -m pip install -r $lock }
+        else { & $venvPy -m pip install -r (Join-Path $Proj "requirements.txt") }
         Write-Host ""
         Write-Host "      Kiem tra Whisper tren GPU (lan dau se tai model 'tiny' ~75 MB) ..."
         & $venvPy lecture_tool.py --check-gpu

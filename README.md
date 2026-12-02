@@ -192,8 +192,8 @@ D:\research_assistant\
     whisper_models\       model Whisper (large-v3, large-v3-turbo)
     hf_cache\  pip_cache\  downloads\
   lecture_assistant\      ← DỰ ÁN NÀY (repo GitHub)
-    start_assistant.bat  phien_am.bat  setup.ps1  requirements.txt  README.md  .gitignore
-    app\                  code: lecture_tool.py, rag.py, app.py, boards.py, eval.py, bench.py
+    start_assistant.bat  phien_am.bat  security_check.bat  setup.ps1  requirements.txt  requirements-lock.txt  README.md
+    app\                  code: lecture_tool.py, rag.py, app.py, boards.py, eval.py, bench.py, security_check.py
     data\lectures\<môn>\   audio gốc                       (không lên GitHub)
     data\lecture_out\<môn>\<bài>\  .report.md (đọc cái này), .transcript.txt, .srt, .summary.json,
                            .corrections.tsv (chỗ đã sửa thuật ngữ), .boards.json (ảnh bảng)
@@ -239,7 +239,18 @@ D:\research_assistant\
 
 ---
 
-## 7. Sự cố thường gặp
+## 7. An toàn
+
+- **Kiểm tra định kỳ (mỗi tháng, hoặc sau khi cài thêm gì):** bấm đúp `security_check.bat`. Nó báo
+  `OK / CẢNH BÁO / NGUY HIỂM` cho: quyền chạy, cổng mở ra mạng, biến môi trường Ollama, quyền ghi thư mục,
+  phiên bản Ollama / Git / Python, lỗ hổng đã công bố của từng thư viện Python (tra pypi.org). Chỉ đọc, không sửa gì.
+- **Không chạy bằng quyền Administrator.** Không đặt `OLLAMA_HOST=0.0.0.0` hay `OLLAMA_ORIGINS=*`.
+- **Phiên bản thư viện cố định:** `requirements-lock.txt` (tạo bằng `pip freeze`) — `setup.ps1` cài đúng bộ này.
+  Khi nâng một thư viện: cài bản mới → chạy thử → `& $env:RA_PYTHON -m pip freeze | Set-Content -Encoding ascii requirements-lock.txt` → PR.
+- **Cập nhật code qua Pull request** (nhánh `main` được khoá): xem `Files changed`, đợi CodeQL xanh rồi mới Merge.
+- Không chia sẻ `data\` và `index\` (có bản chép bài giảng, tên người khác, lịch sử hỏi).
+
+## 8. Sự cố thường gặp
 
 | Hiện tượng | Cách xử lý |
 |---|---|
@@ -256,7 +267,7 @@ D:\research_assistant\
 
 ---
 
-## 8. Giới hạn cần biết
+## 9. Giới hạn cần biết
 
 - Bản chép là tự động: sai ở thuật ngữ, số liệu, công thức. Glossary sửa được lỗi lặp lại, không sửa được hết.
 - Tóm tắt có thể **suy diễn sai “thông báo của giảng viên”** (bài kiểm tra đang làm trong tiết ≠ bài kiểm tra buổi sau) — đối chiếu bằng mốc thời gian.
@@ -264,7 +275,7 @@ D:\research_assistant\
 - Đọc chữ trên ảnh bảng (`--ocr`) là thử nghiệm: chữ viết tay + công thức dễ sai — xem ảnh gốc trước khi tin.
 - Không tách người nói (thầy / sinh viên).
 
-## 9. Lộ trình tiếp theo
+## 10. Lộ trình tiếp theo
 
 1. Nâng bộ câu hỏi chấm điểm lên 15–25 câu; chạy `eval.py` trước/sau mỗi thay đổi.
 2. Bổ sung glossary cho từng môn từ các lỗi gặp khi đọc bản chép.
