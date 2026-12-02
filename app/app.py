@@ -642,6 +642,9 @@ function render(r,pending){
   html=html.replace(/\[(\d+)\]/g,(m,n)=>`<a class="cite" data-n="${n}">${n}</a>`);
   html=md(html);
   let s=`<div class="card"><div class="answer">${html}</div>`;
+  const usedSubj=[...new Set((r.sources||[]).filter(x=>(r.used||[]).includes(x.n)).map(x=>x.subject||"(chung)"))];
+  if(usedSubj.length>1&&$("subj").value==="__all__")
+    s+=`<div class="check" style="background:var(--warn-bg)">⚠ Câu trả lời lấy nguồn từ <b>${usedSubj.length} môn</b> (${usedSubj.map(esc).join(", ")}). Nếu câu hỏi thuộc một môn, chọn ô <b>Môn</b> rồi hỏi lại để không bị lẫn khái niệm.</div>`;
   if(r.claims&&r.claims.length){
     const ok=r.claims.filter(c=>c.verdict==="supported").length;
     s+=`<div class="check"><b>Kiểm tra chéo:</b> ${ok}/${r.claims.length} câu được nguồn xác nhận`;
@@ -700,6 +703,8 @@ async function ask(){
 }
 $("ask").onclick=ask;$("q").addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||!e.shiftKey)){e.preventDefault();ask()}});
 
+let subjRestored=false;
+function savedSubj(){try{return localStorage.getItem("ra_subj")}catch(e){return null}}
 async function status(){
   try{
     const j=await (await fetch("/api/status")).json();
@@ -707,7 +712,8 @@ async function status(){
     const seen=new Set(),sel=$("doc"),cur=sel.value,ss=$("subj"),scur=ss.value;
     const subjects=[...new Set(j.docs.map(d=>d.subject||"(chung)"))];
     ss.innerHTML='<option value="__all__">tất cả các môn</option>'+subjects.map(x=>`<option>${esc(x)}</option>`).join("");
-    ss.value=subjects.includes(scur)?scur:"__all__";
+    const wantS=subjRestored?scur:(savedSubj()||scur);subjRestored=true;   // nhớ môn đã chọn lần trước
+    ss.value=subjects.includes(wantS)?wantS:"__all__";
     const inSubj=d=>ss.value==="__all__"||(d.subject||"(chung)")===ss.value;
     let lastS=null;
     $("docs").innerHTML=j.docs.filter(d=>d.kind!=="summary").map(d=>{const sj=d.subject||"(chung)";const head=sj!==lastS?`<div style="border:0;font-weight:600;padding-top:8px;color:var(--text)">${esc(sj)}</div>`:"";lastS=sj;
@@ -726,7 +732,7 @@ $("btnTask").onclick=()=>{const d=$("doc").value;$("err").textContent="";
   if(!d){$("err").textContent="Chọn file đề ở ô “Chỉ tìm trong” trước (vd Задание_3.7.pdf), rồi bấm Phân tích đề.";return}
   $("result").innerHTML=`<div class="card muted"><span class="spin"></span> Đang phân tích «${esc(d)}»… mỗi bước ~15–25 s, tiến độ hiện ở khung bên phải.</div>`;
   job("/api/task",{doc:d,subject:$("subj").value,check:$("check").checked})};
-$("subj").onchange=()=>status();
+$("subj").onchange=()=>{try{localStorage.setItem("ra_subj",$("subj").value)}catch(e){}status()};
 $("btnProc").onclick=()=>{const s=prompt("Bài nằm trong thư mục môn sẽ tự lấy tên môn theo thư mục.\nTên môn (tiếng Nga) cho các bài nằm thẳng trong data\\lectures:","Строительная механика");if(s!==null)job("/api/process",{subject:s,lang:$("lang").value})};
 async function loadHist(){try{const h=await (await fetch("/api/history")).json();
   $("hist").innerHTML=h.length?h.slice(0,15).map(x=>`<div data-q="${esc(x.question)}" title="${esc(x.time)}">${esc(x.question)}</div>`).join(""):'<span class="muted">Chưa có.</span>'}catch(e){}}
