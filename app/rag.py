@@ -548,6 +548,21 @@ def tokenize(text: str) -> list[str]:
     return [_norm_tok(w) for w in TOKEN_RE.findall(text) if len(w) > 1 or w.isdigit()]
 
 
+PAIR_STOP = {"для", "как", "что", "это", "при", "или", "его", "так", "все", "весь", "этот", "который", "такой",
+             "быть", "мочь", "свой", "она", "они", "оно", "наш", "ваш", "тот", "там", "тут", "где", "когда"}
+
+
+def query_pairs(queries: list[str]) -> set:
+    """Cặp từ liền nhau trong các câu hỏi tiếng Nga (sau khi dịch) — dùng để ưu tiên đoạn khớp đúng cụm."""
+    out = set()
+    for q in queries:
+        toks = [t for t in tokenize(q) if re.match(r"[а-я]", t)]
+        for a, b in zip(toks, toks[1:]):
+            if len(a) >= 3 and len(b) >= 3 and a not in PAIR_STOP and b not in PAIR_STOP and a != b:
+                out.add((a, b))
+    return out
+
+
 class BM25:
     def __init__(self, docs: list[list[str]], k1: float = 1.4, b: float = 0.75):
         self.k1, self.b = k1, b
@@ -559,6 +574,20 @@ class BM25:
             df.update(d.keys())
         n = len(docs)
         self.idf = {t: math.log(1 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()}
+        # cặp từ liền nhau (cho phép xen 1 từ) để khớp CỤM thuật ngữ: «матрица масс» khác «матрица жёсткости»
+        self.pairs = [set(zip(d, d[1:])) | set(zip(d, d[2:])) for d in docs]
+
+    def phrase_scores(self, q_pairs: set) -> list[float]:
+        """Điểm cho đoạn chứa đúng cụm từ của câu hỏi; cụm càng hiếm trong chỉ mục càng nặng ký."""
+        n = len(self.pairs)
+        w = {}
+        for pr in q_pairs:
+            df = sum(1 for ps in self.pairs if pr in ps)
+            if df:
+                w[pr] = math.log(1 + (n - df + 0.5) / (df + 0.5))
+        if not w:
+            return [0.0] * n
+        return [sum(v for pr, v in w.items() if pr in ps) for ps in self.pairs]
 
     def scores(self, q: list[str]) -> list[float]:
         out = []
@@ -680,15 +709,18 @@ def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
     qv /= np.linalg.norm(qv, axis=1, keepdims=True) + 1e-9
     dense = E @ qv.T                                         # (n_chunks, n_queries)
     bm = get_bm25(idx, chunks)
-    rank_lists = [dense[:, j] for j in range(dense.shape[1])]
+    rank_lists = [(dense[:, j], 1.0) for j in range(dense.shape[1])]
     for qq in queries:
-        rank_lists.append(np.asarray(bm.scores(tokenize(qq))))
-    for sc in rank_lists:
+        rank_lists.append((np.asarray(bm.scores(tokenize(qq))), 1.0))
+    qp = query_pairs(queries)
+    if qp:                                  # khớp đúng cụm thuật ngữ: trọng số gấp đôi một danh sách thường
+        rank_lists.append((np.asarray(bm.phrase_scores(qp)), 2.0))
+    for sc, wt in rank_lists:
         sc = np.where(allowed, sc, -np.inf)
         order = np.argsort(-sc)[:60]
         for r, i in enumerate(order):
             if np.isfinite(sc[i]) and sc[i] > 0:
-                rrf[i] += 1.0 / (60 + r)
+                rrf[i] += wt / (60 + r)
     rrf[~allowed] = 0
     is_sum = np.array([c["kind"] == "summary" for c in chunks])
     rrf[is_sum] *= 0.6                                    # ưu tiên lời giảng gốc hơn bản tóm tắt máy

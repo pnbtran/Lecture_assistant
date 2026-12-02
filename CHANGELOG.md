@@ -2,7 +2,14 @@
 
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 
-## v2.8 — 02/12/2026 (bản hiện tại) — câu trả lời gọn + công cụ an toàn
+## v2.9 — 02/12/2026 (bản hiện tại) — tìm đúng cụm thuật ngữ
+- Tìm kiếm thêm một danh sách xếp hạng theo **cụm từ liền nhau** (sau khi đưa về dạng gốc): đoạn có đúng
+  «матрица масс» được ưu tiên hơn đoạn «матрица жёсткости». Cụm càng hiếm trong chỉ mục càng nặng ký. Trọng số ×2.
+  Lỗi gặp thật: hỏi “cách xây dựng ma trận khối lượng” (tất cả các môn) → trả nguồn 11.11 мех (ma trận độ cứng),
+  trong khi bài 11.11 динамика có nói «матрица масс».
+- Web nhớ ô **Môn** đã chọn lần trước; cảnh báo khi câu trả lời lấy nguồn từ nhiều môn mà chưa chọn môn.
+
+## v2.8 — 02/12/2026 — câu trả lời gọn + công cụ an toàn
 - Phân tích đề: bỏ câu “Bài giảng đã xử lý chưa nói rõ…” khi bước đó đã được giải thích có nguồn; chỉ thêm câu này
   khi sau kiểm tra chéo không còn câu nào có nguồn.
 - Không còn chữ tiếng Anh “Lecturer/teacher” trong câu trả lời tiếng Việt (prompt + sửa tự động thành “thầy”).
