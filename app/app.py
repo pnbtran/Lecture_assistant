@@ -113,6 +113,26 @@ MEDIA_TYPES = {".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", "
                ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 
 
+def read_tail_jsonl(path: Path, n: int) -> list[dict]:
+    """n dòng cuối của file jsonl, chỉ đọc ~256 KB cuối file (lịch sử hỏi dài ra theo thời gian)."""
+    if not path.exists():
+        return []
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        f.seek(max(0, size - 262144))
+        lines = f.read().decode("utf-8", errors="replace").splitlines()
+    if size > 262144:
+        lines = lines[1:]                     # dòng đầu có thể bị cắt dở
+    out = []
+    for line in lines[-n:]:
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            pass
+    return out
+
+
 def safe_under(base: Path, rel: str) -> Path | None:
     """Đường dẫn trong URL -> file nằm TRONG base, hoặc None.
     Kiểm tra từng phần bằng chữ TRƯỚC khi chạm vào ổ đĩa: chặn '..', đường dẫn tuyệt đối (C:\\…),
@@ -184,12 +204,16 @@ class _Tee:
             pass
 
 
+_JOB_LOCK = threading.Lock()
+
+
 def run_job(name: str, fn) -> bool:
-    if JOB["running"]:
-        return False
+    with _JOB_LOCK:                  # bấm 2 lần liền: chỉ 1 việc được chạy (trước đây có thể chạy chồng)
+        if JOB["running"]:
+            return False
+        JOB.update(running=True, name=name, log=[], started=time.time(), ok=None)
 
     def work():
-        JOB.update(running=True, name=name, log=[], started=time.time(), ok=None)
         old_out = sys.stdout
         sys.stdout = _Tee(old_out)
         try:
@@ -303,7 +327,7 @@ class H(BaseHTTPRequestHandler):
                 end = min(end, size - 1)
                 code = 206
         length = max(0, end - start + 1)
-        if start >= size and size > 0:
+        if (start >= size and size > 0) or (code == 206 and end < start):
             self.send_response(416)
             self.send_header("Content-Range", f"bytes */{size}")
             self.send_header("Content-Length", "0")
@@ -369,9 +393,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/task":
             return self._json(TASK or {})
         if path == "/api/history":
-            hp = INDEX / "history.jsonl"
-            items = lt.read_jsonl(hp)[-50:] if hp.exists() else []
-            return self._json(list(reversed(items)))
+            return self._json(list(reversed(read_tail_jsonl(INDEX / "history.jsonl", 50))))
         self._send(404, b"not found", "text/plain")
 
     def do_POST(self):
@@ -425,13 +447,18 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": f"Đang bận: {JOB['name']}. Đợi xong rồi hỏi lại."}, 409)
         if not rag.load_index_cached(INDEX):
             return self._json({"error": "Chưa có chỉ mục. Bấm “Cập nhật chỉ mục” trước."}, 409)
-        kinds = set(body["only"]) if body.get("only") else None
+        only = body.get("only")
+        kinds = {str(x) for x in only} if isinstance(only, list) and only else None
+        try:
+            k = min(max(int(body.get("k") or 8), 1), 20)
+        except (TypeError, ValueError):
+            k = 8
         subj = body.get("subject")
         subj = None if subj in (None, "__all__") else ("" if subj == "(chung)" else str(subj))
         check = not body.get("no_check")
         try:
             with LLM_LOCK:          # trả lời trước; kiểm tra chéo chạy ở yêu cầu thứ hai (/api/check)
-                res = rag.answer(INDEX, q, k=int(body.get("k") or 8), lang="ru" if body.get("lang") == "ru" else "vi",
+                res = rag.answer(INDEX, q, k=k, lang="ru" if body.get("lang") == "ru" else "vi",
                                  kinds=kinds, doc_filter=(body.get("doc") or None), check=False,
                                  second=bool(body.get("second")), subject=subj)
         except SystemExit as e:

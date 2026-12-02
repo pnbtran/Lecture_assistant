@@ -29,10 +29,15 @@ Ok "Da co runtime\... va lecture_assistant\data\..."
 
 # ---------------------------------------------------------------- 2. Bien moi truong
 Step "2/6  Dat bien moi truong (User) de moi thu nam tren D:"
+# Chi DUNG MOT ban Ollama: uu tien ban da co o <Root>\Ollama (ung dung Ollama, tu cap nhat),
+# sau do RA_OLLAMA dang dat va con ton tai; chi khi khong co gi moi cai vao <Root>\Ollama.
+$ollamaDir = Join-Path $Root "Ollama"
+$ollamaExe = Join-Path $ollamaDir "ollama.exe"
+if (-not (Test-Path $ollamaExe) -and $env:RA_OLLAMA -and (Test-Path $env:RA_OLLAMA)) { $ollamaExe = $env:RA_OLLAMA }
 $vars = [ordered]@{
     RA_RUNTIME               = $RT
     RA_PYTHON                = (Join-Path $RT "python_env\Scripts\python.exe")
-    RA_OLLAMA                = (Join-Path $RT "ollama\ollama.exe")
+    RA_OLLAMA                = $ollamaExe
     OLLAMA_MODELS            = (Join-Path $RT "ollama_models")
     HF_HOME                  = (Join-Path $RT "hf_cache")
     PIP_CACHE_DIR            = (Join-Path $RT "pip_cache")
@@ -53,11 +58,11 @@ Ok "Da luu. (Cua so PowerShell/terminal MOI se tu nhan bien nay.)"
 
 # ---------------------------------------------------------------- 3. Ollama
 Step "3/6  Ollama"
-$ollamaDir = Join-Path $RT "ollama"
-$existing = Get-Command ollama -ErrorAction SilentlyContinue
-if ($existing) {
-    $ollama = $existing.Source
+if (Test-Path $ollamaExe) {
+    $ollama = $ollamaExe
     Ok "Da co Ollama: $ollama"
+    $others = @(Get-Command ollama -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -ne $ollama })
+    foreach ($o in $others) { Warn "Co them mot ban Ollama khac: $($o.Source) - nen go/doi ten de khong chay nham ban cu" }
 } else {
     $setup = Join-Path $RT "downloads\OllamaSetup.exe"
     if (-not (Test-Path $setup)) {
@@ -66,7 +71,7 @@ if ($existing) {
     }
     Write-Host "      Cai vao $ollamaDir (cua so cai dat se hien ra, cu bam Install) ..."
     Start-Process -FilePath $setup -ArgumentList "/DIR=`"$ollamaDir`"" -Wait
-    $ollama = Join-Path $ollamaDir "ollama.exe"
+    $ollama = $ollamaExe
     if (-not (Test-Path $ollama)) { throw "Cai Ollama khong thanh cong: khong thay $ollama" }
     Ok "Da cai Ollama vao $ollamaDir"
 }

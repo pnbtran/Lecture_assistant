@@ -420,8 +420,32 @@ def file_sig(p: Path) -> str:
     return f"{st.st_size}-{int(st.st_mtime)}"
 
 
+INDEX_FILES = ("emb.npy", "chunks.jsonl", "manifest.json")
+INDEX_COMMIT = "index.commit"
+
+
+def _finish_index_commit(idx: Path) -> None:
+    """Thay 3 file chỉ mục bằng bản mới. Nếu lần trước bị ngắt (mất điện, máy ngủ) GIỮA lúc thay thì làm nốt;
+    nếu bị ngắt khi CHƯA ghi xong file tạm (chưa có index.commit) thì bỏ file tạm, giữ chỉ mục cũ."""
+    marker = idx / INDEX_COMMIT
+    if marker.exists():
+        for name in INDEX_FILES:
+            tmp = idx / (name + ".tmp")
+            if tmp.exists():
+                os.replace(tmp, idx / name)
+        marker.unlink(missing_ok=True)
+    else:
+        for name in INDEX_FILES:
+            (idx / (name + ".tmp")).unlink(missing_ok=True)
+
+
 def load_index(idx: Path):
     import numpy as np
+    if (idx / INDEX_COMMIT).exists():
+        try:
+            _finish_index_commit(idx)
+        except OSError:
+            pass
     man_p, ch_p, emb_p = idx / "manifest.json", idx / "chunks.jsonl", idx / "emb.npy"
     if not (man_p.exists() and ch_p.exists() and emb_p.exists()):
         return None
@@ -441,6 +465,9 @@ def cmd_index(args) -> None:
     idx.mkdir(parents=True, exist_ok=True)
     check_ollama()
     old = None if args.rebuild else load_index(idx)
+    if old and old[0].get("embed_model") not in (None, EMBED_MODEL):
+        log(f"Model nhúng đổi ({old[0].get('embed_model')} -> {EMBED_MODEL}): làm lại toàn bộ chỉ mục.")
+        old = None
     old_files = old[0]["files"] if old else {}
     old_by_file: dict[str, list[int]] = {}
     if old:
@@ -489,13 +516,19 @@ def cmd_index(args) -> None:
         sys.exit("Không có đoạn văn bản nào để đưa vào chỉ mục.")
     E = np.vstack(embs).astype(np.float32)
     E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
-    np.save(idx / "emb.npy", E)
-    with open(idx / "chunks.jsonl", "w", encoding="utf-8") as f:
+    # Ghi ra file tạm rồi mới thay (os.replace): mất điện / máy ngủ giữa chừng không làm hỏng chỉ mục cũ.
+    # manifest.json thay CUỐI CÙNG: web chỉ đọc lại chỉ mục khi manifest đổi, lúc đó 2 file kia đã xong.
+    tmp_e, tmp_c, tmp_m = idx / "emb.npy.tmp", idx / "chunks.jsonl.tmp", idx / "manifest.json.tmp"
+    with open(tmp_e, "wb") as f:
+        np.save(f, E)
+    with open(tmp_c, "w", encoding="utf-8") as f:
         for c in chunks:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
-    (idx / "manifest.json").write_text(json.dumps(
+    tmp_m.write_text(json.dumps(
         {"version": INDEX_VERSION, "embed_model": EMBED_MODEL, "data": str(data), "files": files,
          "built_at": time.strftime("%Y-%m-%d %H:%M:%S")}, ensure_ascii=False, indent=1), "utf-8")
+    (idx / INDEX_COMMIT).write_text("1", "utf-8")       # cả 3 file tạm đã ghi xong -> được phép thay
+    _finish_index_commit(idx)
     kinds = Counter(c["kind"] for c in chunks)
     log(f"Xong: {len(chunks)} đoạn ({', '.join(f'{k}: {v}' for k, v in kinds.items())}) -> {idx}")
 
@@ -605,8 +638,12 @@ _BM25_CACHE: dict[str, BM25] = {}
 
 
 def get_bm25(idx: Path, chunks: list[dict]) -> BM25:
-    key = str(idx)
+    # Khoá gồm cả danh sách id đoạn: chỉ mục được làm lại từ nơi khác (vd rag.py index trong PowerShell
+    # khi web đang mở) thì BM25 cũ tự bị bỏ, không còn lệch số đoạn -> lỗi "operands could not be broadcast".
+    key = str(idx) + "|" + hashlib.sha1("|".join(str(c.get("id")) for c in chunks).encode()).hexdigest()
     if key not in _BM25_CACHE:
+        for k in [k for k in _BM25_CACHE if k.startswith(str(idx) + "|")]:
+            del _BM25_CACHE[k]
         cache = idx / "bm25_tokens.json"
         toks = None
         if cache.exists():
