@@ -2,7 +2,18 @@
 
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 
-## v2.9 — 02/12/2026 (bản hiện tại) — tìm đúng cụm thuật ngữ
+## v2.10 — 02/12/2026 (bản hiện tại) — sửa lỗi sau rà soát
+- **Chỉ mục làm lại từ PowerShell khi web đang mở** không còn làm hỏng mọi câu hỏi (lỗi
+  “operands could not be broadcast”): bộ nhớ tạm BM25 nhận ra danh sách đoạn đã đổi và tự làm mới.
+- **Ghi chỉ mục an toàn khi bị ngắt** (máy ngủ, mất điện): ghi ra file tạm, đánh dấu `index.commit` khi đã đủ,
+  rồi mới thay. Bị ngắt giữa chừng thì lần mở sau tự làm nốt hoặc giữ nguyên chỉ mục cũ — không phải nhúng lại từ đầu.
+- Đổi model nhúng (`RA_EMBED_MODEL`) → tự làm lại toàn bộ chỉ mục, không trộn vector của hai model.
+- `setup.ps1` dùng đúng một Ollama ở `D:\research_assistant\Ollama`, báo nếu thấy bản khác; không cài thêm bản thứ hai.
+  `start_assistant.bat`, `phien_am.bat` mặc định trỏ tới bản này.
+- Web: bấm “Cập nhật chỉ mục” nhiều lần liền chỉ chạy 1 việc; tham số `k` bị giới hạn 1–20, `only` phải là danh sách;
+  yêu cầu Range sai trả 416; trang Lịch sử chỉ đọc phần cuối `history.jsonl` (nhanh khi file lớn).
+
+## v2.9 — 02/12/2026 — tìm đúng cụm thuật ngữ
 - Tìm kiếm thêm một danh sách xếp hạng theo **cụm từ liền nhau** (sau khi đưa về dạng gốc): đoạn có đúng
   «матрица масс» được ưu tiên hơn đoạn «матрица жёсткости». Cụm càng hiếm trong chỉ mục càng nặng ký. Trọng số ×2.
   Lỗi gặp thật: hỏi “cách xây dựng ma trận khối lượng” (tất cả các môn) → trả nguồn 11.11 мех (ma trận độ cứng),

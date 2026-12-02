@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 >nul
 if not defined RA_PYTHON set "RA_PYTHON=%~dp0..\runtime\python_env\Scripts\python.exe"
-if not defined RA_OLLAMA set "RA_OLLAMA=%~dp0..\runtime\ollama\ollama.exe"
-if not exist "%RA_OLLAMA%" if exist "%~dp0..\Ollama\ollama.exe" set "RA_OLLAMA=%~dp0..\Ollama\ollama.exe"
+rem Mot ban Ollama duy nhat: ..\Ollama (ung dung Ollama, tu cap nhat)
+if not defined RA_OLLAMA set "RA_OLLAMA=%~dp0..\Ollama\ollama.exe"
 title Tro ly bai giang (dong cua so nay de tat)
 cd /d "%~dp0app"
 rem Bat may chu Ollama neu chua chay (flash attention + KV cache 8-bit)
