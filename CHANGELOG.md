@@ -1,0 +1,70 @@
+# Lịch sử thay đổi — Trợ lý bài giảng
+
+Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
+
+## v2.7 — 02/12/2026 (bản hiện tại) — sửa các cảnh báo CodeQL
+- Đường dẫn file trong URL được kiểm tra bằng chữ trước khi chạm ổ đĩa: chặn `..`, đường dẫn tuyệt đối và
+  đường dẫn mạng `\\máy\thư-mục` (Windows có thể tự gửi mã băm mật khẩu tới máy đó). CodeQL #2–#5.
+- Content-Type lấy từ danh sách cố định theo đuôi file. CodeQL #1.
+- Regex tách từ giới hạn độ dài số mục (không chậm theo cấp số với chuỗi số dài); câu hỏi tối đa 3000 ký tự. CodeQL #6.
+- Chặn trang lạ nhúng `<img>`/`<audio>` trỏ vào app (kiểm tra `Sec-Fetch-Site`).
+- `phien_am.bat`: tên file có `&`, `|`, `<`, `>` không còn bị chạy thành lệnh khi kéo thả.
+
+## v2.6 — 02/12/2026 — bảo mật
+- Web app chỉ nhận yêu cầu có `Host` là `127.0.0.1`/`localhost` đúng cổng (chặn DNS rebinding: trang lạ đọc lịch sử, bản chép, audio).
+- POST chỉ nhận `Content-Type: application/json` và `Origin` của chính app (chặn trang lạ tự bấm “Cập nhật chỉ mục”, “Xử lý bài giảng”…).
+- Thêm header bảo mật (CSP, chống nhúng khung, nosniff); giới hạn kích thước POST; Range sai trả 416.
+- `.gitignore` chặn thêm `.env`, ảnh, zip, docx, file chỉ mục.
+- Bỏ chi tiết cấu hình máy cá nhân khỏi CHANGELOG và chú thích code.
+
+## v2.5 — 02/12/2026
+- Phân tích đề: mặc định **bỏ câu nguồn không xác nhận** (ghi “[đã bỏ N câu…]”); `rag.py task … --all` để giữ lại.
+- Câu “Yêu cầu:” ngắn (≤ 25 từ), không chép công thức; thuật ngữ Nga viết bằng chữ Kirin, không phiên âm Latin.
+- `--strict` giữ dấu (?) cho câu chỉ đúng một phần.
+
+## v2.4 — 02/12/2026
+
+### Mới
+- **Chấm điểm** `app\eval.py` (`init`, `run`, `run --fast`, `compare`): bộ câu hỏi có đáp án, so với lần chạy trước.
+- **Glossary sửa thuật ngữ** `data\glossary\<môn>.txt` (+ `_chung.txt`): sửa cố định (`sai => đúng`, `*` giữ đuôi)
+  và sửa từ lạ gần giống thuật ngữ đúng; ghi chỗ sửa vào `<bài>.corrections.tsv`, bản ghi gốc giữ nguyên.
+- **Ảnh chụp bảng** `app\boards.py`: `data\boards\<môn>\<bài>\*.jpg` → gắn mốc thời gian (EXIF / tên file Samsung,
+  `start.txt` khi cần), hiện dưới đoạn bài giảng cùng lúc; `--ocr` đọc chữ (thử nghiệm).
+- **Phân tích đề / bài giải** (`rag.py task <file>`, nút “Phân tích đề” trên web): tách theo mục 3.1, 3.2… →
+  mỗi bước: yêu cầu + thầy giảng ở buổi nào, phút nào, dạy thế nào. Lưu `index\tasks\<file>.md`.
+
+### Kiểm tra chéo
+- Bắt buộc **dẫn câu gốc** từ nguồn; code đối chiếu câu đó có thật trong nguồn (không có → “không dẫn được câu gốc”).
+- Model kiểm tra chéo: **qwen3.5:9b** (trước: gemma3:4b). Gemma giữ cho “ý kiến thứ hai”.
+- Câu kết luận cuối và câu “Yêu cầu:” (nhắc lại đề) không còn bị tô đỏ.
+- Web hiện câu trả lời trước, tô màu sau.
+
+### Tốc độ
+- Câu hỏi nhúng bằng bge-m3 trên CPU, `OLLAMA_MAX_LOADED_MODELS=2`: Qwen nằm yên trên GPU.
+- Câu hỏi tiếng Nga bỏ bước dịch; chỉ mục giữ trong bộ nhớ (web không đọc lại đĩa mỗi 3 giây).
+- In thời gian từng bước (dịch · tìm · trả lời · kiểm tra chéo).
+
+### Sửa lỗi
+- Python không gọi được Ollama khi Windows đặt proxy hệ thống → luôn gọi thẳng `127.0.0.1`.
+- Model lặp từ vô tận (“tích phân tích phân…”) → phát hiện và sinh lại.
+- Công thức PDF lỗi font (∫ Σ √, chỉ số dưới) được sửa trước khi đưa cho model.
+- Tìm kiếm giữ số mục kiểu “3.7”, “РГР 2”; tên PDF như `3.7.pdf` không còn bị hiểu là ngày 3/7.
+- Đọc ngày từ tên `27.11 …`, `11. 11 …`, `1610 …`; báo bài ghi âm trùng nhau khi cập nhật chỉ mục.
+- `--llm auto` không có khoá API thì dùng Ollama (trước: bỏ qua tóm tắt mà không báo rõ).
+- File 0 đoạn (vd `.boards.json` chưa có ảnh đọc chữ) không bị xử lý lại mỗi lần cập nhật chỉ mục.
+- `start_assistant.bat` / `phien_am.bat` tìm Ollama ở `..\Ollama\` khi không có `runtime\ollama\`.
+
+### Điểm (eval, 11 câu)
+| Mốc | Tìm ra đoạn đúng | Đủ ý bắt buộc | Câu được xác nhận (có câu gốc) | Giây/câu |
+|---|---|---|---|---|
+| v2, kiểm tra chéo gemma3:4b | 0,8–0,9 | 0,75 | 0,11–0,13 | 24–25 |
+| v2.2+, kiểm tra chéo qwen3.5:9b | 0,9 | 0,75 | 0,60 | 15 |
+
+### Môi trường (02/12/2026)
+- `runtime\python_env` tạo lại bằng Python 3.12.13 (bản Python 3.11 gốc không còn).
+- Biến người dùng: `RA_OLLAMA=D:\research_assistant\Ollama\ollama.exe`, `OLLAMA_MAX_LOADED_MODELS=2`.
+- Thêm thư viện: `pillow`.
+
+## v1 — 11/2026
+- Phiên âm Whisper large-v3 (theo lô, lọc nhấn cao tần), tóm tắt qwen3.5:9b, hỏi đáp bge-m3 + BM25,
+  kiểm tra chéo gemma3:4b, giao diện web, chia theo môn.
