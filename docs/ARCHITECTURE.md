@@ -118,8 +118,8 @@ Trạng thái: ✅ có trong mã · 🚧 đang làm (chưa có trong mã).
 | ✅ `app/retrieval.py` | Cấu hình truy xuất (`RetrievalConfig`), xếp hạng thuần `rank_hits` (baseline = thuật toán v2.12), bộ lọc metadata, mở rộng ngữ cảnh, khử trùng lặp | — |
 | ✅ `app/rerank.py` | Giao diện reranker; backend ONNX cục bộ **tắt mặc định**, không tự tải model | — |
 | ✅ `app/verification.py` | 5 trạng thái SUPPORTED / PARTIALLY_SUPPORTED / INFERRED / CONTRADICTED / NOT_FOUND | — |
-| 🚧 `app/lecture_dates.py` | Ngày bài giảng có nguồn gốc (tên file, metadata audio, file khai báo) + phát hiện mâu thuẫn | đọc `data/lecture_dates.json` (tuỳ chọn) |
-| 🚧 `app/assignments.py` | Phát hiện, phân loại, theo dõi nhiệm vụ; quy đổi hạn theo ngày bài; mâu thuẫn; xuất MD/ICS | `data/assignments/assignments.db` (SQLite) |
+| ✅ `app/lecture_dates.py` | Ngày bài giảng có nguồn gốc (tên file, metadata audio, file khai báo) + phát hiện mâu thuẫn | đọc `data/lecture_dates.json` (tuỳ chọn) |
+| ✅ `app/assignments.py` | Phát hiện, phân loại, theo dõi nhiệm vụ; quy đổi hạn theo ngày bài; mâu thuẫn; xuất MD/ICS | `data/assignments/assignments.db` (SQLite) |
 
 Nguyên tắc chung của phần bổ sung: **cấu hình mặc định giữ đúng hành vi v2.12** cho phần trả lời; mọi thứ mới
 ghi vào file/thư mục mới; không sửa, không xoá file dữ liệu có sẵn.

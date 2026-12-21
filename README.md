@@ -276,6 +276,21 @@ $env:RAG_RETRIEVAL_PRESET = "parent90"     # dùng thử một preset cho phiên
 - Kiểm tra chéo hiện 5 mức: có nguồn gốc xác nhận · đúng một phần · suy luận / chỉ có tóm tắt máy · nguồn nói ngược lại · không có trong nguồn.
 - Reranker (tuỳ chọn): đặt model ONNX đã duyệt vào một thư mục, `$env:RAG_RERANK_DIR = "<thư mục>"`, preset `rerank`. Không tự tải.
 
+### Từ v2.15: Nhiệm vụ học tập (yêu cầu của thầy)
+- Tab **Nhiệm vụ học tập** trên web, hoặc dòng lệnh:
+```powershell
+& $env:RA_PYTHON assignments.py dates      # ngày từng bài + bài có ngày mâu thuẫn (tên file ≠ ghi âm)
+& $env:RA_PYTHON assignments.py scan       # quét mọi bài đã phiên âm (luật, vài giây, không gọi model)
+& $env:RA_PYTHON assignments.py list --open
+& $env:RA_PYTHON assignments.py export --md --ics    # file mới trong data\assignments\exports
+& $env:RA_PYTHON assignments.py eval       # P / R / F1 trên các bài bạn đã duyệt xong
+```
+- Mọi phát hiện là **gợi ý** (chưa xác nhận) cho tới khi bạn bấm *Xác nhận*. Hạn chỉ được quy đổi từ **ngày bài giảng**;
+  bài có ngày mâu thuẫn hoặc không rõ ngày thì giữ nguyên câu gốc («до пятницы») và ghi lý do.
+- Khai ngày đúng khi tên file và ghi âm lệch: `data\lecture_dates.json` → `{"11.11 мех": "2026-11-11"}`.
+- Muốn “к следующему занятию” thành ngày: `data\schedule.json` → `{"динамика": {"weekdays": [4]}}` (0 = thứ Hai).
+- Không tự gửi email, không tự thêm vào lịch nào, không tự đánh dấu hoàn thành.
+
 ## 4. Thư mục trên ổ D
 
 ```

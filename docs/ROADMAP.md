@@ -34,7 +34,7 @@ Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🚧 đang làm �
 | Kiểm thử | Test tương đương baseline trên dữ liệu tổng hợp; test từng bộ lọc, mở rộng, khử trùng; test 5 trạng thái; test `doc_date` |
 | Nghiệm thu | Cấu hình mới chỉ thành mặc định khi trên tập **test**: Recall@5 hoặc MRR tăng và CI bootstrap 95 % của chênh lệch không chứa 0, Hallucination không tăng, P95 tăng < 30 % (xem `EVALUATION_PLAN.md`). Đến thời điểm bàn giao: **chưa có số đo trên máy thật → baseline giữ nguyên** |
 
-## v2.15 — Academic Assignment Intelligence 🚧
+## v2.15 — Academic Assignment Intelligence ✅ mã + kiểm thử · ⏳ chưa chạy trên ghi âm thật
 
 | | |
 |---|---|

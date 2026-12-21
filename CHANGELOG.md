@@ -3,6 +3,28 @@
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 Tài liệu đánh giá kiến trúc & lộ trình: `docs\AUDIT_REPORT.md`, `docs\ARCHITECTURE.md`, `docs\ROADMAP.md`, `docs\EVALUATION_PLAN.md`.
 
+## v2.15.0-dev — 21/12/2026 — Academic Assignment Intelligence (nhánh `dev/v2.13-v2.15`, chưa merge)
+- **`app/assignments.py`**: phát hiện yêu cầu của giảng viên từ bản phiên âm tiếng Nga bằng LUẬT (không gọi model,
+  không mạng): bài tập về nhà, bài bắt buộc / không bắt buộc, sửa bài, hạn nộp, thi, консультация, защита,
+  phần mềm, định dạng tài liệu, tiêu chí chấm, dặn dò quan trọng. Xử lý нужно / необходимо / обязательно / можно /
+  не обязательно / не нужно / сдать / исправить / защитить…; loại câu hỏi (của sinh viên), việc làm trong lớp,
+  ví dụ minh hoạ; tách mệnh đề khi một câu báo nhiều sự kiện.
+- **Quy đổi hạn theo NGÀY BÀI GIẢNG** (`app/lecture_dates.py`): tên file → metadata ghi âm → `data\lecture_dates.json`;
+  tên file ≠ metadata (vd `11.11 мех` ghi âm ngày 13.11) → *mâu thuẫn*, không quy đổi. Không dùng ngày hiện tại.
+  “К следующему занятию” chỉ thành ngày khi có `data\schedule.json`. Đọc cả ngày nói bằng chữ («пятнадцатого января»).
+- **SQLite** `data\assignments\assignments.db`: câu gốc, mốc thời gian, nguồn, mức bắt buộc, hạn gốc + hạn quy đổi +
+  cách quy đổi, mức bằng chứng, trạng thái xác nhận, tiến độ, lịch sử thay đổi, liên kết (trùng / đổi hạn / huỷ /
+  bổ sung). Không ghi đè mục bạn đã xác nhận / sửa / từ chối. Sao lưu + kiểm toàn vẹn trước mỗi lần ghi.
+- **Tab “Nhiệm vụ học tập”** trên web: lọc môn / trạng thái / hạn / tiến độ; câu gốc tiếng Nga; nghe lại đúng phút;
+  xác nhận / từ chối / sửa / đánh dấu hoàn thành / lịch sử; thêm nhiệm vụ bị sót; đánh dấu “đã duyệt xong bài”;
+  xuất Markdown và `.ics` (tải về máy, không đồng bộ đi đâu).
+- **Tích hợp**: “Xử lý bài giảng mới” và tự xử lý ghi âm mới quét nhiệm vụ sau khi phiên âm (tắt bằng
+  `"assignments_auto": false` trong `data\settings.json`).
+- **Đánh giá**: `assignments.py eval` tính Precision / Recall / F1 từ việc bạn duyệt (xác nhận = đúng, từ chối = sai,
+  thêm bị sót = thiếu) trên các bài đã đánh dấu duyệt xong. Bộ 35 câu tổng hợp trong `tests\test_assignments.py`:
+  P = R = F1 = 1,00 — **do cùng người viết luật và viết câu thử, không phản ánh hiệu năng trên ghi âm thật**.
+- Đánh giá bảo mật: `docs\security\V2_15_REVIEW.md`.
+
 ## v2.14.0-dev — 21/12/2026 — Advanced RAG (nhánh `dev/v2.13-v2.15`, chưa merge; **mặc định vẫn là baseline**)
 - **Thuật toán tìm tách ra `app/retrieval.py`**: cấu hình `RetrievalConfig` + preset (`baseline`, `rrf_k20`, `rrf_norm`,
   `no_phrase`, `dense_only`, `bm25_only`, `no_summary`, `no_expand`, `parent90`, `dedup`, `rerank`, `combined`).

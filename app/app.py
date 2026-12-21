@@ -32,6 +32,7 @@ import claude_web
 import boards  # noqa: E402
 import lecture_tool as lt  # noqa: E402
 import feedback
+import assignments  # v2.15: nhiệm vụ học tập
 import rag  # noqa: E402
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("RA_PORT", "8765"))
@@ -262,6 +263,11 @@ def job_lectures(subject: str, lang: str):
         except Exception as e:
             print(f"[!] Lỗi với {p.name}: {type(e).__name__}: {e}")
     lt._MODEL_CACHE.clear()          # trả VRAM cho Ollama
+    if settings().get("assignments_auto", True):         # v2.15: quét yêu cầu của giảng viên (luật, vài giây)
+        try:
+            assignments.scan(DATA)
+        except Exception as e:
+            print(f"[!] Quét nhiệm vụ lỗi: {type(e).__name__}")
     job_index()
 
 
@@ -485,6 +491,8 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._file(p) if p else self._send(404, b"not found", "text/plain")
         if path == "/api/task":
             return self._json(TASK or {})
+        if path.startswith("/api/assignments"):
+            return self._assign_get(path, urllib.parse.parse_qs(u.query))
         if path == "/api/history":
             return self._json(list(reversed(read_tail_jsonl(INDEX / "lecture_history.jsonl", 50))))
         self._send(404, b"not found", "text/plain")
@@ -529,6 +537,8 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
                 u.path[len("/api/claude/"):], body, session=SESSION, expires=EXPIRES,
                 data=DATA, extensions=AUDIO_EXT | {".mkv", ".mov"}, model_lock=LLM_LOCK)
             return self._json(result, status)
+        if u.path.startswith("/api/assignments/"):
+            return self._assign_post(u.path[len("/api/assignments/"):], body)
         if u.path == "/api/feedback":
             fb, error = feedback.validate(body)
             if error:
@@ -640,6 +650,79 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             self._save(item["question"], out)
         self._json(out)
 
+    # ---- v2.15: Nhiệm vụ học tập ----
+    def _assign_get(self, path: str, qs: dict):
+        one = lambda k: (qs.get(k) or [None])[0]                                   # noqa: E731
+        if path == "/api/assignments":
+            subj = one("subject")
+            subj = None if subj in (None, "", "__all__") else ("" if subj == "(chung)" else subj)
+            rows = assignments.list_tasks(DATA, subj, one("status"), one("completion"), one("due"))
+            for r in rows:
+                a = audio_for(r["lecture_id"]) if r.get("lecture_id") else None
+                if a and r.get("ts_start") is not None:
+                    r["audio"] = "/media/lectures/" + urllib.parse.quote(
+                        str(a.relative_to(DATA / "lectures")).replace("\\", "/"))
+                r.pop("context_ru", None) if not one("context") else None
+            import lecture_dates
+            conf = [d for d in lecture_dates.table(DATA) if d["status"] != "ok"]
+            reviewed = []
+            if assignments.db_path(DATA).exists():
+                con = assignments.connect(DATA)
+                try:
+                    reviewed = [r[0] for r in con.execute("SELECT lecture_id FROM reviewed_lectures")]
+                finally:
+                    con.close()
+            return self._json({"tasks": rows, "reviewed": reviewed, "date_issues": conf})
+        if path == "/api/assignments/history":
+            tid = one("id") or ""
+            if not re.fullmatch(r"[0-9a-f]{12}", tid):
+                return self._json({"error": "Mã không hợp lệ."}, 400)
+            return self._json(assignments.history(DATA, tid))
+        if path in ("/api/assignments/export.md", "/api/assignments/export.ics"):
+            rows = assignments.list_tasks(DATA)
+            stamp = time.strftime("%Y%m%d-%H%M")
+            if path.endswith(".md"):
+                body, ctype, ext = assignments.export_md(rows).encode("utf-8"), "text/markdown; charset=utf-8", "md"
+            else:
+                body = assignments.export_ics(rows, one("pending") == "1").encode("utf-8")
+                ctype, ext = "text/calendar; charset=utf-8", "ics"
+            return self._send(200, body, ctype, {"Content-Disposition": f'attachment; filename="nhiem_vu-{stamp}.{ext}"'})
+        return self._send(404, b"not found", "text/plain")
+
+    def _assign_post(self, action: str, body: dict):
+        try:
+            if action == "scan":
+                ok = run_job("Quét nhiệm vụ học tập", lambda: assignments.scan(DATA))
+                return self._json({"started": ok, "busy": not ok})
+            if JOB["running"]:
+                return self._json({"error": f"Đang bận: {JOB['name']}."}, 409)
+            if action == "update":
+                tid = str(body.get("id") or "")
+                if not re.fullmatch(r"[0-9a-f]{12}", tid):
+                    return self._json({"error": "Mã không hợp lệ."}, 400)
+                fields = body.get("fields") if isinstance(body.get("fields"), dict) else None
+                row = assignments.update(DATA, tid, str(body.get("action") or ""), fields)
+                return self._json({"ok": True, "task": row})
+            if action == "add":
+                lid = str(body.get("lecture_id") or "")[:200]
+                ts = body.get("ts_start")
+                ts = float(ts) if isinstance(ts, (int, float)) and 0 <= ts < 86400 else None
+                tid = assignments.add_manual(DATA, str(body.get("subject") or "")[:100], lid,
+                                             str(body.get("title") or ""), str(body.get("description_vi") or ""),
+                                             str(body.get("quote_ru") or ""), ts, body.get("deadline_date") or None)
+                return self._json({"ok": True, "id": tid})
+            if action == "reviewed":
+                lid = str(body.get("lecture_id") or "")[:200]
+                if not lid:
+                    return self._json({"error": "Thiếu bài giảng."}, 400)
+                assignments.mark_reviewed(DATA, lid, bool(body.get("reviewed", True)))
+                return self._json({"ok": True})
+        except (ValueError, KeyError) as e:
+            return self._json({"error": str(e.args[0]) if e.args else "Dữ liệu không hợp lệ."}, 400)
+        except Exception as e:
+            return self._json({"error": self._err(e)}, 500)
+        return self._send(404, b"not found", "text/plain")
+
     @staticmethod
     def _err(e: Exception) -> str:
         return f"{type(e).__name__}: Không xử lý được yêu cầu cục bộ."
@@ -740,12 +823,45 @@ details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top
 #clStatus.bad{color:var(--bad)}
 #clDialog .footer{padding-top:12px;border-top:1px solid var(--line);justify-content:space-between}
 #clOpen{color:var(--accent);border-color:var(--accent)}
+.tabs{display:flex;gap:6px;margin:4px 0 14px}.tabs button.on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
+.task{border-top:1px solid var(--line);padding:10px 0}.task:first-child{border-top:0}.task h3{font-size:15px;margin:0 0 4px}
+.task .meta{font-size:13px;color:var(--muted)}.task .ru{font-size:14px;margin-top:6px;padding:6px 10px;background:var(--bg);border-radius:8px}
+.task .acts{margin-top:6px}.task .acts button{font-size:13px;padding:3px 10px;margin:2px 4px 2px 0}
+.task.done h3{text-decoration:line-through;color:var(--muted)}.task.rejected{opacity:.55}
+.task .edit input,.task .edit select,.task .edit textarea{margin:3px 0;font-size:14px}
 </style></head><body>
 <div class="wrap">
 <main>
   <h1>Trợ lý bài giảng</h1>
   <p class="sub">Hỏi bằng tiếng Việt hoặc tiếng Nga. Câu trả lời chỉ dựa trên bài giảng, ảnh chụp bảng và tài liệu môn học của bạn — bấm vào số [n] để xem nguồn, bấm “Nghe” để phát đúng đoạn thầy nói.</p>
   <div class="player" id="player"><div class="now" id="now"></div><audio id="audio" controls preload="none"></audio></div>
+  <div class="tabs" role="tablist"><button id="tabAsk" class="on" role="tab">Hỏi đáp</button><button id="tabTasks" role="tab">Nhiệm vụ học tập</button></div>
+  <section id="paneTasks" hidden>
+    <div class="card">
+      <div class="opts" style="margin-top:0">
+        <label>Môn <select id="tSubj"><option value="__all__">tất cả các môn</option></select></label>
+        <label>Trạng thái <select id="tStatus"><option value="">tất cả</option><option value="pending">chưa xác nhận</option><option value="confirmed">đã xác nhận</option><option value="edited">đã sửa</option><option value="rejected">đã từ chối</option></select></label>
+        <label>Hạn <select id="tDue"><option value="">tất cả</option><option value="week">7 ngày tới</option><option value="overdue">quá hạn (chưa xong)</option><option value="none">chưa có hạn cụ thể</option></select></label>
+        <label>Tiến độ <select id="tComp"><option value="">tất cả</option><option value="open">chưa xong</option><option value="done">đã xong</option></select></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="tScan">Quét lại bài giảng</button>
+        <a href="/api/assignments/export.md" download><button type="button">Xuất Markdown</button></a>
+        <a href="/api/assignments/export.ics" download title="Chỉ nhiệm vụ đã xác nhận có hạn cụ thể. Tệp nằm trên máy bạn — không tự thêm vào lịch nào."><button type="button">Xuất lịch (.ics)</button></a>
+        <button id="tAddOpen">Thêm nhiệm vụ bị sót</button>
+      </div>
+      <div id="tAdd" hidden style="margin-top:8px">
+        <input id="tAddTitle" placeholder="Tiêu đề (bắt buộc)"> <input id="tAddLec" placeholder="Bài giảng (tên file)">
+        <input id="tAddDue" type="date" title="Hạn (nếu biết)"> <textarea id="tAddDesc" placeholder="Mô tả / câu gốc"></textarea>
+        <button id="tAddSave">Lưu</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">Phát hiện bằng luật từ bản phiên âm. Mọi mục là <b>gợi ý</b> cho tới khi bạn xác nhận; hạn chỉ được quy đổi từ ngày bài giảng. Không gửi email, không tạo lịch bên ngoài, không tự đánh dấu hoàn thành.</p>
+      <div class="err" id="tErr"></div>
+      <div id="tDates"></div>
+    </div>
+    <div class="card"><div id="tList" class="muted">Đang tải…</div></div>
+  </section>
+  <section id="paneAsk">
   <div class="card">
     <textarea id="q" placeholder="Điều kiện biên tự nhiên là gì?"></textarea>
     <div class="row" style="margin-top:10px">
@@ -769,6 +885,7 @@ details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top
     <div class="err" id="err"></div>
   </div>
   <div id="result"></div>
+  </section>
 </main>
 <aside>
   <div class="card">
@@ -987,6 +1104,68 @@ $("btnProc").onclick=()=>{const s=prompt("Bài nằm trong thư mục môn sẽ 
 async function loadHist(){try{const h=await (await fetch("/api/history")).json();
   $("hist").innerHTML=h.length?h.slice(0,15).map(x=>`<div data-q="${esc(x.question)}" title="${esc(x.time)}">${esc(x.question)}</div>`).join(""):'<span class="muted">Chưa có.</span>'}catch(e){}}
 status();loadHist();setInterval(status,3000);
+
+// ---- v2.15: Nhiệm vụ học tập ----
+const CAT={homework:"Bài tập về nhà",required_assignment:"Bài bắt buộc",optional_assignment:"Bài không bắt buộc",correction:"Sửa bài",
+ submission:"Hạn nộp",exam:"Thi / kiểm tra",consultation:"Консультация",defence:"Bảo vệ (защита)",software:"Phần mềm",format:"Định dạng",grading:"Tiêu chí chấm",instruction:"Dặn dò"};
+const OBL={mandatory:"bắt buộc",optional:"không bắt buộc",cancelled:"đã huỷ / không cần",unknown:"chưa rõ mức bắt buộc"};
+const UST={pending:["t-warn","chưa xác nhận"],confirmed:["t-ok","đã xác nhận"],edited:["t-ok","đã sửa"],rejected:["t-bad","đã từ chối"]};
+const REL={duplicate:"trùng với",deadline_changed:"đổi hạn so với",cancelled:"huỷ yêu cầu ở",supplemented:"bổ sung cho"};
+let TASKS=[],REVIEWED=[];const EDIT=new Set();
+function showPane(t){$("paneAsk").hidden=t!=="ask";$("paneTasks").hidden=t!=="tasks";$("tabAsk").classList.toggle("on",t==="ask");$("tabTasks").classList.toggle("on",t==="tasks");if(t==="tasks")loadTasks()}
+$("tabAsk").onclick=()=>showPane("ask");$("tabTasks").onclick=()=>showPane("tasks");
+async function loadTasks(){
+  const p=new URLSearchParams({subject:$("tSubj").value,status:$("tStatus").value,due:$("tDue").value,completion:$("tComp").value});
+  try{const j=await (await fetch("/api/assignments?"+p)).json();TASKS=j.tasks||[];REVIEWED=j.reviewed||[];
+    const subs=[...new Set($("subj").innerHTML.match(/<option>([^<]*)<\/option>/g)?.map(x=>x.replace(/<\/?option>/g,""))||[])],cur=$("tSubj").value;
+    $("tSubj").innerHTML='<option value="__all__">tất cả các môn</option>'+subs.map(x=>`<option>${x}</option>`).join("");$("tSubj").value=[...$("tSubj").options].some(o=>o.value===cur)?cur:"__all__";
+    const di=j.date_issues||[];
+    $("tDates").innerHTML=di.length?`<details class="all" style="margin-top:8px"><summary>${di.length} bài chưa xác định được ngày (hạn của các bài này không được quy đổi)</summary>${di.map(d=>`<div class="item">${esc(d.doc)} — ${d.status==="conflict"?`tên file ${esc(d.candidates.filename)} ≠ ghi âm ${esc(d.candidates.recorded)}`:"không có ngày"}</div>`).join("")}<div class="muted">Khai ngày đúng trong <code>data\\lecture_dates.json</code>, ví dụ {"11. 11 динамика": "2026-11-11"}, rồi bấm Quét lại.</div></details>`:"";
+    renderTasks()}catch(e){$("tList").textContent="Không tải được danh sách."}}
+function renderTasks(){
+  if(!TASKS.length){$("tList").innerHTML='<span class="muted">Chưa có nhiệm vụ nào. Bấm “Quét lại bài giảng”.</span>';return}
+  const byLec={};for(const t of TASKS)(byLec[t.lecture_id||"(không rõ bài)"]??=[]).push(t);
+  let s="";
+  for(const [lec,ts] of Object.entries(byLec)){
+    const rv=REVIEWED.includes(lec);
+    s+=`<div style="margin:14px 0 4px;font-weight:600">${esc(lec)} <span class="muted">${esc(ts[0].subject||"")} · ngày bài ${esc(ts[0].lecture_date||"?")}</span>
+      <button data-rev="${esc(lec)}" data-on="${rv?0:1}" style="font-size:12px;padding:2px 8px;margin-left:6px">${rv?"✓ đã duyệt xong bài này":"Đánh dấu đã duyệt xong bài"}</button></div>`;
+    for(const t of ts){
+      const u=UST[t.user_status]||["",t.user_status];
+      const due=t.deadline_date?(t.deadline_precision==="week"&&t.deadline_end?`tuần ${esc(t.deadline_date)} → ${esc(t.deadline_end)}`:esc(t.deadline_date)):(t.deadline_raw?`chưa quy đổi «${esc(t.deadline_raw)}»`:"không nêu hạn");
+      const links=(t.links||[]).map(l=>`${REL[l.relation]||l.relation} một mục khác${l.detail&&l.detail.from?` (${esc(l.detail.from)} → ${esc(l.detail.to)})`:""}`).join("; ");
+      s+=`<div class="task ${t.completion==="done"?"done":""} ${t.user_status==="rejected"?"rejected":""}" data-id="${esc(t.id)}">
+        <h3><span class="tag ${u[0]}">${u[1]}</span>${esc(t.title)}</h3>
+        <div class="meta">${esc(CAT[t.category]||t.category||"")} · ${esc(OBL[t.obligation]||"")} · hạn: <b>${due}</b>${t.deadline_basis?` <span title="${esc(t.deadline_basis)}">ⓘ</span>`:""} · bằng chứng: ${esc(t.evidence_status||"")}${t.origin==="manual"?" · bạn tự thêm":""}</div>
+        <div style="margin-top:4px">${esc(t.description_vi||"")}</div>
+        ${t.quote_ru?`<div class="ru">«${esc(t.quote_ru)}»</div>`:""}
+        ${links?`<div class="meta" style="margin-top:4px">⚠ ${links}</div>`:""}
+        ${EDIT.has(t.id)?`<div class="edit"><input data-f="title" value="${esc(t.title)}"><textarea data-f="description_vi">${esc(t.description_vi||"")}</textarea>
+          <label>Hạn <input type="date" data-f="deadline_date" value="${esc(t.deadline_date||"")}"></label>
+          <label>Mức <select data-f="obligation">${Object.entries(OBL).map(([k,v])=>`<option value="${k}" ${k===t.obligation?"selected":""}>${v}</option>`).join("")}</select></label>
+          <button data-act="save">Lưu sửa</button><button data-act="cancel">Huỷ</button></div>`:""}
+        <div class="acts">${t.audio&&t.ts_start!=null?`<button data-play="${esc(t.audio)}" data-start="${t.ts_start}" data-label="${esc(lec)}">Nghe từ ${fmt(t.ts_start)}</button>`:""}
+          ${t.user_status!=="confirmed"&&t.user_status!=="edited"?`<button data-act="confirm">Xác nhận</button>`:""}
+          ${t.user_status!=="rejected"?`<button data-act="reject">Từ chối</button>`:`<button data-act="reset">Bỏ từ chối</button>`}
+          <button data-act="edit">Sửa</button>
+          ${t.completion==="done"?`<button data-act="reopen">Mở lại</button>`:`<button data-act="done">Đánh dấu hoàn thành</button>`}
+          <button data-act="hist">Lịch sử</button></div><div class="hist-out muted"></div></div>`}}
+  $("tList").innerHTML=s}
+async function tPost(path,body){const r=await fetch("/api/assignments/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));if(!r.ok||j.error){$("tErr").textContent=j.error||("Lỗi "+r.status);return null}$("tErr").textContent="";return j}
+$("tList").addEventListener("click",async e=>{
+  const rv=e.target.closest("[data-rev]");if(rv){if(await tPost("reviewed",{lecture_id:rv.dataset.rev,reviewed:rv.dataset.on==="1"}))loadTasks();return}
+  const b=e.target.closest("[data-act]");if(!b)return;const card=b.closest(".task"),id=card.dataset.id,a=b.dataset.act;
+  if(a==="edit"){EDIT.add(id);renderTasks();return}if(a==="cancel"){EDIT.delete(id);renderTasks();return}
+  if(a==="hist"){const h=await (await fetch("/api/assignments/history?id="+id)).json();card.querySelector(".hist-out").innerHTML=(Array.isArray(h)?h:[]).map(x=>`${esc(x.time)} · ${esc(x.kind)}`).join("<br>");return}
+  if(a==="save"){const f={};card.querySelectorAll("[data-f]").forEach(x=>f[x.dataset.f]=x.value);if(!f.deadline_date)delete f.deadline_date;
+    if(await tPost("update",{id,action:"edit",fields:f})){EDIT.delete(id);loadTasks()}return}
+  if(await tPost("update",{id,action:a}))loadTasks()});
+["tSubj","tStatus","tDue","tComp"].forEach(k=>$(k).onchange=loadTasks);
+$("tScan").onclick=async()=>{await tPost("scan",{});$("tList").innerHTML='<span class="spin"></span> Đang quét… (tiến độ ở khung bên phải)';setTimeout(loadTasks,4000)};
+$("tAddOpen").onclick=()=>{$("tAdd").hidden=!$("tAdd").hidden};
+$("tAddSave").onclick=async()=>{const s=$("tSubj").value;
+  if(await tPost("add",{title:$("tAddTitle").value,lecture_id:$("tAddLec").value,deadline_date:$("tAddDue").value||null,description_vi:$("tAddDesc").value,subject:s==="__all__"?"":s})){$("tAdd").hidden=true;$("tAddTitle").value="";loadTasks()}};
 
 // Private summaries. Only the deliberate send click can invoke /confirm.
 (()=>{

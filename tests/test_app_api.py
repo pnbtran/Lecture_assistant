@@ -122,6 +122,53 @@ class TestAppApi(unittest.TestCase):
         self.assertEqual(st, 200, out2)
         self.assertTrue(all("status" in c for c in out2["claims"]))
         self.assertIn("SUPPORTED", out2["status_counts"])
+    # ---- v2.15: Nhiệm vụ học tập ----
+    def test_v215_assignments_flow(self):
+        import time as _t
+        st, out = self.req("POST", "/api/assignments/scan", {})
+        self.assertEqual(st, 200, out)
+        for _ in range(100):
+            if not app.JOB["running"]:
+                break
+            _t.sleep(0.05)
+        st, out = self.req("GET", "/api/assignments")
+        self.assertEqual(st, 200, out)
+        tasks = out["tasks"]
+        self.assertTrue(tasks)
+        self.assertTrue(all(t["user_status"] == "pending" and t["completion"] == "open" for t in tasks))
+        self.assertNotIn("context_ru", tasks[0])
+        tid = tasks[0]["id"]
+        self.assertEqual(self.req("POST", "/api/assignments/update", {"id": tid, "action": "confirm"})[0], 200)
+        self.assertEqual(self.req("POST", "/api/assignments/update", {"id": "../x", "action": "confirm"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/assignments/update", {"id": tid, "action": "rm"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/assignments/update",
+                                  {"id": tid, "action": "edit", "fields": {"deadline_date": "x"}})[0], 400)
+        st, h = self.req("GET", "/api/assignments/history?id=" + tid)
+        self.assertEqual(st, 200)
+        self.assertIn("user_confirm", [x["kind"] for x in h])
+        self.assertEqual(self.req("GET", "/api/assignments/history?id=zz")[0], 400)
+        self.assertEqual(self.req("POST", "/api/assignments/reviewed", {"lecture_id": tasks[0]["lecture_id"]})[0], 200)
+        st, out = self.req("POST", "/api/assignments/add", {"title": "Mục bị sót", "lecture_id": "27.11 динамика",
+                                                           "deadline_date": "2026-12-30"})
+        self.assertEqual(st, 200, out)
+        self.assertEqual(self.req("POST", "/api/assignments/add", {"title": ""})[0], 400)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("GET", "/api/assignments/export.ics", headers={"Cookie": self.cookie, "Host": f"127.0.0.1:{app.PORT}"})
+        r = c.getresponse()
+        body = r.read().decode("utf-8")
+        self.assertEqual(r.status, 200)
+        self.assertIn("attachment", r.getheader("Content-Disposition"))
+        self.assertTrue(body.startswith("BEGIN:VCALENDAR"))
+        c.close()
+
+    def test_v215_assignments_require_session(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("GET", "/api/assignments", headers={"Host": f"127.0.0.1:{app.PORT}"})
+        self.assertEqual(c.getresponse().status, 403)
+        c.close()
+        st, _ = self.req("POST", "/api/assignments/update", {"id": "a" * 12, "action": "confirm"},
+                         origin="http://evil.example")
+        self.assertEqual(st, 403)
 
 if __name__ == "__main__":
     unittest.main()
