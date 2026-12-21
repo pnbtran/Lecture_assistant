@@ -21,7 +21,7 @@ Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🚧 đang làm �
 | Kiểm thử | Unit test cho mọi hàm chỉ số, parser cũ/mới, chia split, ứng viên; integration test `eval.py run --fast` với Ollama giả lập |
 | Nghiệm thu | `questions.txt` cũ chạy được, kết quả cũ đọc được; mỗi file kết quả có `run_config`; `compare` in delta + CI; mọi test xanh |
 
-## v2.14 — Advanced RAG 🚧 (mặc định vẫn là baseline)
+## v2.14 — Advanced RAG ✅ mã + kiểm thử · ⏳ chưa đo trên máy thật (mặc định vẫn là baseline)
 
 | | |
 |---|---|

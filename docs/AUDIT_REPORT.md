@@ -52,7 +52,7 @@ nghiệm từng phần; không có cấu hình tập trung (biến môi trườn
 |---|---|---|---|
 | H1 | Prompt trả lời có **“Today is {hôm nay}”**; với nguồn thiếu ngày (A1) model chỉ còn mốc “hôm nay” để hiểu “tuần sau”, “к следующему занятию” → **deadline suy diễn sai** | [XN] cơ chế · [GT] tần suất | `ANSWER_PROMPT` |
 | H2 | **Bản tóm tắt do LLM viết** (193 đoạn, gồm 12 đoạn “Thông báo của giảng viên”) được tìm và **trích dẫn như nguồn**; kiểm tra chéo có thể “xác nhận” câu trả lời bằng chính bản tóm tắt → **xác nhận vòng tròn** | [XN] | `chunks_from_summary`, `verify` dùng mọi `hits` |
-| H3 | `quote_found` tách từ bằng `[А-Яа-яЁёA-Za-z]+` → **chữ tiếng Việt có dấu bị vỡ** thành mảnh 1–2 ký tự; câu trích tiếng Việt bị đổi nghĩa vẫn được nhận. Thử: quote «mô men tại gối bằng không» với nguồn «mô men tại gối đạt cực đại, lực cắt bằng không» → **True** | [XN] | phép thử lặp lại được, xem `tests/test_audit_regressions.py` |
+| H3 | `quote_found` với câu trích **tiếng Việt** quá dễ dãi: (1) tách từ bằng `[А-Яа-яЁёA-Za-z]+` làm chữ có dấu vỡ thành mảnh 1–2 ký tự; (2) chốt “từ thiếu” chỉ xét từ ≥ 4 chữ nên gần như không áp dụng cho âm tiết tiếng Việt; (3) điều kiện `phủ từ ≥ 95 % và chuỗi liên tiếp ≥ 3` cho phép đảo/ghép từ. Thử: quote «mô men tại gối bằng không» với nguồn «mô men tại gối đạt cực đại, lực cắt bằng không» → **True**. *Đính chính 21/12: bản đầu báo cáo chỉ nêu nguyên nhân (1); riêng sửa (1) chưa đủ — v2.14 sửa cả (1) và đòi câu trích tiếng Việt gần nguyên văn.* | [XN] | `tests/test_query_verification.py::test_vietnamese_quote_changed_meaning_rejected` |
 | H4 | **Tự kiểm tra**: model kiểm tra = model trả lời (`qwen3.5:9b`) — thiên vị xác nhận | [XN] cấu hình · [GT] mức độ | README đã ghi nhận |
 | H5 | Một câu trích có thật **không chứng minh toàn bộ câu** (số liệu, điều kiện, chiều) — code chỉ kiểm sự tồn tại của quote, không kiểm số/ký hiệu trong câu trả lời | [XN] | `verify` |
 | H6 | Ghép đoạn liền sau cho 4 đoạn đầu (comment ghi “3”) mở rộng ngữ cảnh nhưng có thể kéo nội dung chủ đề khác vào | [XN] mã · [GT] tác động | `search` dòng 855 |
@@ -134,6 +134,7 @@ README nhắc “khi nâng RAM lên 32 GB” → RAM hiện tại có thể < 32
 | Cao | A1, A2, H1 (ngày bài & deadline) | v2.14 (A1 + bộ lọc ngày), v2.15 (`lecture_dates.py`, không dùng “hôm nay” để quy đổi hạn) |
 | Cao | R4, R5, eval thiếu cấu hình | v2.13 |
 | Cao | H2, H3, H5 (kiểm chứng) | v2.14 (`verification.py`) |
-| Trung bình | A3, A5, thesis-index ghi | v2.16 (đề xuất, chưa làm) |
+| Trung bình | A3, A5 | v2.16 (đề xuất, chưa làm) |
+| Đã xử lý | thesis-index ghi | v2.12.1–2.12.2 (Codex): tìm liên dự án bị tắt (`PermissionError`) |
 | Trung bình | `--llm auto` gửi ra ngoài, KaTeX CDN | v2.16 (cần bạn quyết định vì đổi hành vi mặc định) |
 | Thấp | I/O `rglob`, log stderr, BM25 cache | v2.16 |

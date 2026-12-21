@@ -164,6 +164,14 @@ def doc_date(name: str):
     today = date.today()
     explicit_year = True
     m = re.search(r"(20\d\d)[-._](\d{1,2})[-._](\d{1,2})", name)
+    m6 = None if m else re.match(r"(\d{2})(\d{2})(\d{2})(?=[_\-\s]|$)", name)
+    if m6 and 20 <= int(m6.group(1)) <= 39:          # v2.14: '261204_динамика' = YYMMDD (máy ghi âm)
+        try:
+            dt6 = date(2000 + int(m6.group(1)), int(m6.group(2)), int(m6.group(3)))
+            if (dt6 - today).days <= 1:
+                return dt6
+        except ValueError:
+            pass
     if m:
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
     else:
@@ -793,99 +801,79 @@ def load_index_cached(idx: Path):
     return loaded
 
 
+def prepare_query(question: str, use_llm_rewrite: bool = True, timings: dict | None = None):
+    """Dịch/mở rộng truy vấn + nhúng (gọi Ollama). Tách riêng để `eval.py ablate` so nhiều cấu hình trên CÙNG truy vấn."""
+    import numpy as np
+    timings = {} if timings is None else timings
+    t = time.time()
+    queries = expand_query(question, use_llm_rewrite)
+    timings["rewrite"] = round(time.time() - t, 1)
+    t = time.time()
+    qv = np.asarray(ollama_embed(queries, cpu=EMBED_QUERY_ON_CPU), dtype=np.float32)
+    timings["embed"] = round(time.time() - t, 1)
+    qv /= np.linalg.norm(qv, axis=1, keepdims=True) + 1e-9
+    return queries, qv
+
+
+def search_prepared(idx: Path, loaded, question: str, queries: list[str], qv, k: int = 8, filters=None,
+                    cfg=None, understanding: dict | None = None) -> list[dict]:
+    """Xếp hạng (thuần, không gọi model trừ reranker cục bộ nếu bật). cfg=None -> cấu hình đang chọn (mặc định baseline)."""
+    import numpy as np
+    import retrieval
+    cfg = cfg or retrieval.active_config()
+    filters = filters or retrieval.Filters()
+    man, chunks, E = loaded
+    if cfg.auto_filter and understanding:
+        sf = understanding.get("suggested_filters") or {}
+        from datetime import date as _d
+        if filters.subject is None and sf.get("subject"):
+            filters.subject = sf["subject"]
+        if not (filters.date_from or filters.date_to) and sf.get("date_from"):
+            filters.date_from, filters.date_to = _d.fromisoformat(sf["date_from"]), _d.fromisoformat(sf["date_to"])
+    allowed = retrieval.metadata_mask(chunks, filters, subject_of, doc_date)
+    if not allowed.any():
+        return []
+    dense = E @ qv.T                                         # (n_chunks, n_queries)
+    bm = get_bm25(idx, chunks)
+    bm_lists = [np.asarray(bm.scores(tokenize(qq))) for qq in queries]
+    qp = query_pairs(queries)
+    phrase = np.asarray(bm.phrase_scores(qp)) if qp else None   # khớp đúng cụm thuật ngữ
+    reranker = None
+    if cfg.rerank:
+        import rerank
+        reranker, why = rerank.load(cfg.rerank)
+        if reranker is None:
+            log(f"(reranker tắt: {why})")
+    return retrieval.rank(chunks, dense, bm_lists, phrase, allowed, k, cfg, subject_of, reranker=reranker,
+                          query=queries[1] if len(queries) > 1 else queries[0])
+
+
 def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
            doc_filter: str | None = None, use_llm_rewrite: bool = True,
            subject: str | None = None, timings: dict | None = None,
-           exclude_files: set[str] | None = None, thesis: bool = False) -> tuple[list[dict], list[str]]:
-    import numpy as np
+           exclude_files: set[str] | None = None, thesis: bool = False,
+           date_from=None, date_to=None, cfg=None, info: dict | None = None) -> tuple[list[dict], list[str]]:
+    """Tìm k đoạn. Thuật toán mặc định = v2.12 (xem retrieval.py). date_from/date_to: datetime.date (v2.14).
+    info (tuỳ chọn) nhận thêm 'understanding' (ý định, thực thể) và 'retrieval' (tên cấu hình)."""
+    import query_understanding as qu
+    import retrieval
     if thesis:
         raise PermissionError("Chưa cấp quyền tìm liên dự án")
     timings = {} if timings is None else timings
     loaded = load_index_cached(idx)
     if not loaded:
         sys.exit(f"Chưa có chỉ mục ở {idx}. Chạy trước: rag.py index")
-    man, chunks, E = loaded
-    t = time.time()
-    queries = expand_query(question, use_llm_rewrite)
-    timings["rewrite"] = round(time.time() - t, 1)
-    allowed = np.ones(len(chunks), dtype=bool)
-    for i, c in enumerate(chunks):
-        if kinds and c["kind"] not in kinds:
-            allowed[i] = False
-        if doc_filter and doc_filter.lower() not in c["doc"].lower():
-            allowed[i] = False
-        if subject is not None and subject_of(c.get("file", "")).lower() != subject.lower():
-            allowed[i] = False
-        if exclude_files and c.get("file") in exclude_files:
-            allowed[i] = False
-    if not allowed.any():
-        return [], queries
-
-    rrf = np.zeros(len(chunks))
-    t = time.time()
-    qv = np.asarray(ollama_embed(queries, cpu=EMBED_QUERY_ON_CPU), dtype=np.float32)
-    timings["embed"] = round(time.time() - t, 1)
-    qv /= np.linalg.norm(qv, axis=1, keepdims=True) + 1e-9
-    dense = E @ qv.T                                         # (n_chunks, n_queries)
-    bm = get_bm25(idx, chunks)
-    rank_lists = [(dense[:, j], 1.0) for j in range(dense.shape[1])]
-    for qq in queries:
-        rank_lists.append((np.asarray(bm.scores(tokenize(qq))), 1.0))
-    qp = query_pairs(queries)
-    if qp:                                  # khớp đúng cụm thuật ngữ: trọng số gấp đôi một danh sách thường
-        rank_lists.append((np.asarray(bm.phrase_scores(qp)), 2.0))
-    for sc, wt in rank_lists:
-        sc = np.where(allowed, sc, -np.inf)
-        order = np.argsort(-sc)[:60]
-        for r, i in enumerate(order):
-            if np.isfinite(sc[i]) and sc[i] > 0:
-                rrf[i] += wt / (60 + r)
-    rrf[~allowed] = 0
-    is_sum = np.array([c["kind"] == "summary" for c in chunks])
-    rrf[is_sum] *= 0.6                                    # ưu tiên lời giảng gốc hơn bản tóm tắt máy
-    best = [i for i in np.argsort(-rrf) if rrf[i] > 0]
-    # bản tóm tắt chỉ là 'bản đồ': tối đa 2 đoạn; mỗi đoạn tóm tắt kéo theo đoạn LỜI GIẢNG GỐC khớp nhất
-    # trong cùng khoảng thời gian, để trích dẫn được đúng phút thầy nói (không chỉ đầu phần tóm tắt)
-    sim = dense.max(axis=1)
-    picked, n_sum = [], 0
-    for i in best:
-        if i in picked:
-            continue
-        c = chunks[i]
-        if c["kind"] == "summary":
-            if n_sum >= 2:
-                continue
-            n_sum += 1
-            picked.append(i)
-            if c.get("start") is not None and c.get("end") is not None:
-                cand = [j for j, x in enumerate(chunks)
-                        if x["kind"] == "lecture" and x["doc"] == c["doc"] and allowed[j]
-                        and c["start"] - 1 <= x["start"] <= c["end"] + 1 and j not in picked]
-                if cand:
-                    picked.append(max(cand, key=lambda j: sim[j]))
-        else:
-            picked.append(i)
-        if len(picked) >= k:
-            break
-    out = []
-    for rank, i in enumerate(picked[:k + 1]):
-        c = dict(chunks[i])
-        c["score"] = float(rrf[i])
-        c["sim"] = float(sim[i])
-        c["subject"] = subject_of(c.get("file", ""))
-        # 3 đoạn bài giảng đứng đầu: nối thêm đoạn LIỀN SAU (ý của thầy hay bị cắt đôi giữa 2 đoạn)
-        if c["kind"] == "lecture" and rank < 4 and i + 1 < len(chunks):
-            nx = chunks[i + 1]
-            if nx["kind"] == "lecture" and nx["doc"] == c["doc"] and nx["start"] > c["start"] and (i + 1) not in picked:
-                extra = nx["text"]
-                tail = c["text"][-200:]
-                cut = extra.find(tail[-80:]) if len(tail) >= 80 else -1      # bỏ phần gối đầu trùng lặp
-                if cut >= 0:
-                    extra = extra[cut + 80:]
-                c["text"] = c["text"] + " " + extra.strip()
-                c["end"] = nx["end"]
-        out.append(c)
-    return out, queries
+    cfg = cfg or retrieval.active_config()
+    filters = retrieval.Filters(subject=subject, kinds=set(kinds) if kinds else None, doc=doc_filter,
+                                date_from=date_from, date_to=date_to, exclude_files=set(exclude_files or ()))
+    subjects = sorted({subject_of(c.get("file", "")) for c in loaded[1]} - {""})
+    understanding = qu.understand(question, subjects)
+    if info is not None:
+        info["understanding"], info["retrieval"] = understanding, cfg.name
+    if not retrieval.metadata_mask(loaded[1], filters, subject_of, doc_date).any():
+        return [], [question]
+    queries, qv = prepare_query(question, use_llm_rewrite, timings)
+    return search_prepared(idx, loaded, question, queries, qv, k, filters, cfg, understanding), queries
 
 
 # --------------------------------------------------------------------------- #
@@ -1050,8 +1038,13 @@ def split_claims(ans: str) -> list[dict]:
     return out
 
 
+_VI_ONLY = re.compile(r"[ăâđêôơưĂÂĐÊÔƠƯàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]")
+
+
 def _qtoks(text: str) -> list[str]:
-    return [w.lower().replace("ё", "е") for w in re.findall(r"[А-Яа-яЁёA-Za-z]+|\d+", text)]
+    # v2.14: gồm cả chữ tiếng Việt có dấu (trước đây 'Thông' bị cắt thành 'Th','ng' -> câu trích tiếng Việt
+    # bị đổi nghĩa vẫn lọt qua). Tiếng Nga không đổi.
+    return [w.lower().replace("ё", "е") for w in re.findall(r"[А-Яа-яЁёA-Za-zÀ-ɏḀ-ỿ]+|\d+", text)]
 
 
 def quote_found(quote: str, texts: list[str]) -> bool:
@@ -1061,6 +1054,7 @@ def quote_found(quote: str, texts: list[str]) -> bool:
     q = _qtoks(quote)
     if len(q) < 3:
         return False
+    vi_quote = bool(_VI_ONLY.search(quote))
     for t in texts:
         st = _qtoks(t)
         if not st:
@@ -1080,6 +1074,10 @@ def quote_found(quote: str, texts: list[str]) -> bool:
                 continue
         cov = sum(1 for w in q if w in sset) / len(q)
         run = difflib.SequenceMatcher(None, q, st, autojunk=False).find_longest_match(0, len(q), 0, len(st)).size
+        if vi_quote:                     # v2.14: nguồn tiếng Việt do máy/người viết (không có lỗi nhận dạng):
+            if run >= max(3, math.ceil(0.9 * len(q))):     # từ tiếng Việt là âm tiết ngắn -> đòi gần nguyên văn
+                return True
+            continue
         if (cov >= 0.8 and run >= min(5, len(q))) or (cov >= 0.95 and run >= 3):
             return True
     return False
@@ -1147,6 +1145,12 @@ def verify_answer(res: dict, question: str, strict: bool = False, model: str | N
     t1 = time.time()
     fixed = res.get("raw_answer", res.get("answer", ""))
     claims = verify(split_claims(fixed), hits, model=model, question=question)
+    import verification                                # v2.14: 5 trạng thái; code chỉ HẠ bậc, không nâng
+    lookup = None
+    loaded = load_index_cached(Path(res["index_dir"])) if res.get("index_dir") else None
+    if loaded:
+        lookup = verification.make_lecture_lookup(loaded[1], quote_found)
+    res["status_counts"] = verification.annotate(claims, hits, lookup)
     res["claims"] = claims
     res["verify_seconds"] = round(time.time() - t1, 1)
     res.setdefault("timings", {})["verify"] = res["verify_seconds"]
@@ -1169,14 +1173,16 @@ def verify_answer(res: dict, question: str, strict: bool = False, model: str | N
 def answer(idx: Path, question: str, k: int = 8, lang: str = "vi", kinds: set[str] | None = None,
            doc_filter: str | None = None, show_context: bool = False, rewrite: bool = True,
            check: bool = True, strict: bool = False, second: bool = False, subject: str | None = None,
-           verify_model: str | None = None, thesis: bool = False) -> dict:
+           verify_model: str | None = None, thesis: bool = False, date_from=None, date_to=None) -> dict:
     t0 = time.time()
     timings: dict = {}
+    info: dict = {}
     hits, queries = search(idx, question, k=k, kinds=kinds, doc_filter=doc_filter, use_llm_rewrite=rewrite,
-                           subject=subject, timings=timings, thesis=thesis)
+                           subject=subject, timings=timings, thesis=thesis, date_from=date_from, date_to=date_to,
+                           info=info)
     if not hits:
         return {"answer": "Không tìm thấy đoạn tài liệu nào phù hợp.", "sources": [], "hits": [], "queries": queries,
-                "timings": timings, "seconds": round(time.time() - t0, 1)}
+                "timings": timings, "seconds": round(time.time() - t0, 1), **info}
     lang_name = {"vi": "Vietnamese", "ru": "Russian"}[lang]
     from datetime import date
     prompt = ANSWER_PROMPT.format(lang=lang_name, sources=build_sources(hits), question=question,
@@ -1186,7 +1192,7 @@ def answer(idx: Path, question: str, k: int = 8, lang: str = "vi", kinds: set[st
     timings["answer"] = round(time.time() - t, 1)
     fixed, used, bad = check_citations(normalize_citations(vi_fixups(raw)), len(hits))
     res = {"answer": fixed, "raw_answer": fixed, "used": used, "bad": bad, "hits": hits, "queries": queries,
-           "timings": timings}
+           "timings": timings, "index_dir": str(idx), **info}
     if check:
         verify_answer(res, question, strict=strict, model=verify_model)
     if second:                                             # ý kiến thứ hai: model khác trả lời độc lập

@@ -267,6 +267,15 @@ Ví dụ so model kiểm tra chéo: `eval.py run --tag qwen` rồi `eval.py run 
 
 ---
 
+### Từ v2.14: thử cấu hình tìm kiếm (mặc định KHÔNG đổi)
+```powershell
+& $env:RA_PYTHON eval.py ablate --set ..\data\eval\questions_v2.txt --split dev     # so các preset trên cùng truy vấn
+$env:RAG_RETRIEVAL_PRESET = "parent90"     # dùng thử một preset cho phiên PowerShell này; bỏ biến = quay lại baseline
+```
+- Web: ô *Từ ngày / đến / Loại nguồn* để giới hạn nguồn. Tài liệu không có ngày bị loại khi lọc theo ngày.
+- Kiểm tra chéo hiện 5 mức: có nguồn gốc xác nhận · đúng một phần · suy luận / chỉ có tóm tắt máy · nguồn nói ngược lại · không có trong nguồn.
+- Reranker (tuỳ chọn): đặt model ONNX đã duyệt vào một thư mục, `$env:RAG_RERANK_DIR = "<thư mục>"`, preset `rerank`. Không tự tải.
+
 ## 4. Thư mục trên ổ D
 
 ```

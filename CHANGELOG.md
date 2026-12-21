@@ -3,6 +3,26 @@
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 Tài liệu đánh giá kiến trúc & lộ trình: `docs\AUDIT_REPORT.md`, `docs\ARCHITECTURE.md`, `docs\ROADMAP.md`, `docs\EVALUATION_PLAN.md`.
 
+## v2.14.0-dev — 21/12/2026 — Advanced RAG (nhánh `dev/v2.13-v2.15`, chưa merge; **mặc định vẫn là baseline**)
+- **Thuật toán tìm tách ra `app/retrieval.py`**: cấu hình `RetrievalConfig` + preset (`baseline`, `rrf_k20`, `rrf_norm`,
+  `no_phrase`, `dense_only`, `bm25_only`, `no_summary`, `no_expand`, `parent90`, `dedup`, `rerank`, `combined`).
+  `baseline` tương đương từng đoạn với v2.12 (kiểm trên 60 bộ dữ liệu ngẫu nhiên). Chọn preset: `$env:RAG_RETRIEVAL_PRESET`.
+  Lưu ý: RRF (k=60) đã có từ v2.4 — bản này cho phép tinh chỉnh và so sánh nó.
+- **Hiểu câu hỏi** (`app/query_understanding.py`, luật, không LLM): ý định (lý thuyết, công thức, bài tập, yêu cầu,
+  deadline, so sánh, thời gian, thuật ngữ), môn, ngày, số bài giảng, số bài tập, ký hiệu toán, thuật ngữ. Chỉ ghi lại;
+  bộ lọc suy ra chỉ áp dụng khi preset bật `auto_filter` (mặc định tắt).
+- **Lọc metadata**: web có *Từ ngày / đến / Loại nguồn*; API `/api/ask` nhận `date_from`, `date_to`, `only` (đã kiểm tra đầu vào).
+- **Mở rộng ngữ cảnh**: cửa sổ ±90 s quanh đoạn tìm được (`parent90`), khử đoạn trùng nội dung (`dedup`, xử lý bài ghi
+  trùng như `09.10 лк Динамика (1)`). **Reranker** ONNX cục bộ (`app/rerank.py`): tắt, không tự tải model.
+- **Kiểm chứng 5 mức** (`app/verification.py`): SUPPORTED / PARTIALLY_SUPPORTED / INFERRED / CONTRADICTED / NOT_FOUND.
+  Câu trích có thật chưa đủ: số liệu trong câu phải có trong nguồn; câu chỉ dựa trên **bản tóm tắt máy** là INFERRED.
+  Mã chỉ hạ bậc. Faithfulness của eval tính theo trạng thái mới → **thấp hơn các lần chạy cũ là do định nghĩa chặt hơn**.
+- **`eval.py ablate`** (`app/ablation.py`): mỗi câu dịch + nhúng một lần, mọi cấu hình xếp hạng trên cùng truy vấn;
+  in Recall@1/3/5, MRR, P95 xếp hạng, ΔMRR + CI 95 %.
+- **Sửa lỗi audit**: `doc_date` đọc tên `YYMMDD_…` (A1: 7 bài tháng 12 nay có ngày); câu trích tiếng Việt phải gần
+  nguyên văn (H3).
+- Đánh giá bảo mật: `docs/security/V2_14_REVIEW.md`. **Chưa có số đo trên máy thật** — chạy `eval.py ablate` để quyết định.
+
 ## v2.13.0-rc.1 — 21/12/2026 — Evaluation & Reliability (nhánh `dev/v2.13-v2.15`, chưa merge)
 - **Chỉ số mới** (`app/metrics.py`): Recall@1/3/5/k, MRR, Citation precision/recall, Answer correctness, Faithfulness,
   Hallucination rate, Abstention accuracy (tách câu bẫy / từ chối nhầm), độ trễ P50/P95, RAM đỉnh (tiến trình Python),

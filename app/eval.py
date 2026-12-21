@@ -419,10 +419,13 @@ def main() -> None:
     p.add_argument("a",nargs="?")
     p.add_argument("b",nargs="?")
     p.add_argument("--last", type=int, default=10)
+    import ablation                                     # v2.14: so cấu hình tìm kiếm
+    ablation.add_parser(sub)
     args = ap.parse_args()
     if args.index is None:
         args.index = str(rag.default_index_dir(Path(args.data)))
-    {"candidates":cmd_candidates,"migrate":cmd_migrate,"init": cmd_init, "run": cmd_run, "compare": cmd_compare}[args.cmd](args)
+    {"candidates":cmd_candidates,"migrate":cmd_migrate,"init": cmd_init, "run": cmd_run, "compare": cmd_compare,
+     "ablate": ablation.cmd_ablate}[args.cmd](args)
 
 
 if __name__ == "__main__":

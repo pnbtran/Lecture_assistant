@@ -100,6 +100,28 @@ class TestAppApi(unittest.TestCase):
         st, _ = self.req("GET", "/media/data/../../etc/passwd")
         self.assertEqual(st, 404)
 
+    # ---- v2.14: lọc theo ngày/loại nguồn + trạng thái kiểm chứng 5 mức ----
+    def test_v214_date_and_kind_filters(self):
+        q = {"question": "Собственная частота балки?", "no_check": True}
+        st, out = self.req("POST", "/api/ask", {**q, "date_from": "2026-11-27", "date_to": "2026-11-27"})
+        self.assertEqual(st, 200, out)
+        self.assertTrue(out["sources"] and all("27.11" in s["label"] for s in out["sources"]))
+        st, out = self.req("POST", "/api/ask", {**q, "date_from": "2030-01-01"})
+        self.assertEqual(st, 200)
+        self.assertEqual(out["sources"], [])
+        self.assertEqual(self.req("POST", "/api/ask", {**q, "date_from": "27/11/2026"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/ask", {**q, "date_from": "2026-12-02", "date_to": "2026-12-01"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/ask", {**q, "only": ["../etc"]})[0], 400)
+        st, out = self.req("POST", "/api/ask", {**q, "only": ["pdf"]})
+        self.assertEqual((st, out["sources"]), (200, []))
+
+    def test_v214_check_returns_status(self):
+        st, out = self.req("POST", "/api/ask", {"question": "Собственная частота балки?", "subject": "динамика"})
+        self.assertEqual(st, 200, out)
+        st, out2 = self.req("POST", "/api/check", {"id": out["check_id"]})
+        self.assertEqual(st, 200, out2)
+        self.assertTrue(all("status" in c for c in out2["claims"]))
+        self.assertIn("SUPPORTED", out2["status_counts"])
 
 if __name__ == "__main__":
     unittest.main()

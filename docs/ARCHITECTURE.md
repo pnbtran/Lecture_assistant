@@ -112,11 +112,12 @@ Trạng thái: ✅ có trong mã · 🚧 đang làm (chưa có trong mã).
 | ✅ `app/metrics.py` | Hàm tính chỉ số thuần (Recall@k, MRR, citation P/R, abstention, P50/P95, bootstrap) | — |
 | ✅ `app/evalset.py` | Định dạng bộ câu hỏi mở rộng (ID, CAT, SPLIT, STATUS…), chia dev/test ổn định, sinh ứng viên `pending_review` | `data/eval/candidates_*.txt` (file mới) |
 | ✅ `app/runinfo.py` | Ảnh chụp cấu hình mỗi lần chạy (model, hash prompt, glossary, dataset, git commit, chỉ mục) + đo RAM/VRAM | trong file kết quả eval |
+| ✅ `app/ablation.py` | `eval.py ablate`: so nhiều cấu hình tìm trên cùng truy vấn đã dịch + nhúng một lần | `data/eval/results/*-ablate*.json` |
 | ✅ `app/feedback.py` | Lưu phản hồi người dùng (append-only) | `data/feedback/feedback.jsonl` |
-| 🚧 `app/query_understanding.py` | Phân loại ý định + nhận diện môn, ngày, số bài, ký hiệu, thuật ngữ (luật, không LLM) | — |
-| 🚧 `app/retrieval.py` | Cấu hình truy xuất (`RetrievalConfig`), xếp hạng thuần `rank_hits` (baseline = thuật toán v2.12), bộ lọc metadata, mở rộng ngữ cảnh, khử trùng lặp | — |
-| 🚧 `app/rerank.py` | Giao diện reranker; backend ONNX cục bộ **tắt mặc định**, không tự tải model | — |
-| 🚧 `app/verification.py` | 5 trạng thái SUPPORTED / PARTIALLY_SUPPORTED / INFERRED / CONTRADICTED / NOT_FOUND | — |
+| ✅ `app/query_understanding.py` | Phân loại ý định + nhận diện môn, ngày, số bài, ký hiệu, thuật ngữ (luật, không LLM) | — |
+| ✅ `app/retrieval.py` | Cấu hình truy xuất (`RetrievalConfig`), xếp hạng thuần `rank_hits` (baseline = thuật toán v2.12), bộ lọc metadata, mở rộng ngữ cảnh, khử trùng lặp | — |
+| ✅ `app/rerank.py` | Giao diện reranker; backend ONNX cục bộ **tắt mặc định**, không tự tải model | — |
+| ✅ `app/verification.py` | 5 trạng thái SUPPORTED / PARTIALLY_SUPPORTED / INFERRED / CONTRADICTED / NOT_FOUND | — |
 | 🚧 `app/lecture_dates.py` | Ngày bài giảng có nguồn gốc (tên file, metadata audio, file khai báo) + phát hiện mâu thuẫn | đọc `data/lecture_dates.json` (tuỳ chọn) |
 | 🚧 `app/assignments.py` | Phát hiện, phân loại, theo dõi nhiệm vụ; quy đổi hạn theo ngày bài; mâu thuẫn; xuất MD/ICS | `data/assignments/assignments.db` (SQLite) |
 

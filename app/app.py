@@ -18,6 +18,7 @@ from http.cookies import SimpleCookie, CookieError
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import date
 from pathlib import Path
 
 for _st in (sys.stdout, sys.stderr):
@@ -593,11 +594,20 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
         subj = body.get("subject")
         subj = None if subj in (None, "__all__") else ("" if subj == "(chung)" else str(subj))
         check = not body.get("no_check")
+        try:                                                     # v2.14: lọc theo ngày bài giảng (YYYY-MM-DD)
+            dfrom, dto = (date.fromisoformat(str(body[x])[:10]) if body.get(x) else None for x in ("date_from", "date_to"))
+        except ValueError:
+            return self._json({"error": "Ngày lọc không hợp lệ."}, 400)
+        if dfrom and dto and dfrom > dto:
+            return self._json({"error": "Ngày bắt đầu sau ngày kết thúc."}, 400)
+        if kinds and not kinds <= {"lecture", "summary", "board", "pdf", "table", "note"}:
+            return self._json({"error": "Loại nguồn không hợp lệ."}, 400)
         try:
             with LLM_LOCK:          # trả lời trước; kiểm tra chéo chạy ở yêu cầu thứ hai (/api/check)
                 res = rag.answer(INDEX, q, k=k, lang="ru" if body.get("lang") == "ru" else "vi",
                                  kinds=kinds, doc_filter=(body.get("doc") or None), check=False,
-                                 second=bool(body.get("second")), subject=subj, thesis=False)
+                                 second=bool(body.get("second")), subject=subj, thesis=False,
+                                 date_from=dfrom, date_to=dto)
         except SystemExit as e:
             return self._json({"error": "Không xử lý được yêu cầu"}, 500)
         except Exception as e:
@@ -640,7 +650,9 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
         return {
             "answer": res.get("answer", ""), "used": res.get("used", []), "bad": sorted(set(res.get("bad", []))),
             "claims": [{"text": c["text"], "verdict": c["verdict"], "note": c.get("note", ""),
-                        "quote": c.get("quote", "")} for c in res.get("claims", [])],
+                        "quote": c.get("quote", ""), "status": c.get("status"),
+                        "status_reason": c.get("status_reason", "")} for c in res.get("claims", [])],
+            "status_counts": res.get("status_counts"),
             "sources": [source_payload(c, i) for i, c in enumerate(hits, 1)],
             "second": res.get("second"), "seconds": res.get("seconds"), "queries": res.get("queries"),
             "timings": res.get("timings", {}),
@@ -745,6 +757,9 @@ details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top
     <div class="opts">
       <label>Môn <select id="subj"><option value="__all__">tất cả các môn</option></select></label>
       <label>Chỉ tìm trong <select id="doc"><option value="">tất cả tài liệu</option></select></label>
+      <label>Từ ngày <input type="date" id="dfrom"></label>
+      <label>đến <input type="date" id="dto"></label>
+      <label>Loại nguồn <select id="kind"><option value="">tất cả</option><option value="lecture">lời giảng</option><option value="summary">tóm tắt máy</option><option value="pdf">PDF</option><option value="table">bảng tính</option><option value="board">ảnh bảng</option><option value="note">ghi chú</option></select></label>
       <label>Trả lời bằng <select id="lang"><option value="vi">tiếng Việt</option><option value="ru">tiếng Nga</option></select></label>
       <label><input type="checkbox" id="check" checked> kiểm tra chéo</label>
       <label><input type="checkbox" id="strict"> bỏ câu không có nguồn</label>
@@ -803,6 +818,8 @@ const KIND={lecture:"bài giảng",summary:"tóm tắt máy",board:"ảnh bảng
 const VERD={supported:["t-ok","có nguồn xác nhận"],partial:["t-warn","đúng một phần"],unsupported:["t-bad","nguồn không nói điều này"],
  no_citation:["t-bad","không trích nguồn"],off_topic:["t-bad","đúng nguồn nhưng lạc đề"],not_found:["t-ok","báo không tìm thấy"],unchecked:["t-warn","chưa kiểm được"],
  unverified:["t-warn","không dẫn được câu gốc"],conclusion:["t-ok","câu kết luận"]};
+const STAT={SUPPORTED:["t-ok","có nguồn gốc xác nhận"],PARTIALLY_SUPPORTED:["t-warn","đúng một phần"],INFERRED:["t-warn","suy luận / chỉ có tóm tắt máy"],
+ CONTRADICTED:["t-bad","nguồn nói ngược lại"],NOT_FOUND:["t-bad","không có trong nguồn"]};
 let lastTask=null;
 function renderTask(t){
   if(!t||!t.sections)return;
@@ -855,10 +872,13 @@ function render(r,pending){
   if(usedSubj.length>1&&$("subj").value==="__all__")
     s+=`<div class="check" style="background:var(--warn-bg)">⚠ Câu trả lời lấy nguồn từ <b>${usedSubj.length} môn</b> (${usedSubj.map(esc).join(", ")}). Nếu câu hỏi thuộc một môn, chọn ô <b>Môn</b> rồi hỏi lại để không bị lẫn khái niệm.</div>`;
   if(r.claims&&r.claims.length){
-    const ok=r.claims.filter(c=>c.verdict==="supported").length;
-    s+=`<div class="check"><b>Kiểm tra chéo:</b> ${ok}/${r.claims.length} câu được nguồn xác nhận`;
-    for(const c of r.claims){if(["supported","not_found","conclusion"].includes(c.verdict))continue;const v=VERD[c.verdict]||["t-warn",c.verdict];
-      s+=`<div class="item"><span class="tag ${v[0]}">${v[1]}</span>${esc(c.text.replace(/\s*\[\d+\]/g,"").slice(0,140))}${c.note?` <span class="muted">— ${esc(c.note)}</span>`:""}</div>`}
+    const hasSt=r.claims.some(c=>c.status);
+    const ok=r.claims.filter(c=>hasSt?c.status==="SUPPORTED":c.verdict==="supported").length;
+    s+=`<div class="check"><b>Kiểm tra chéo:</b> ${ok}/${r.claims.length} câu được nguồn ${hasSt?"gốc ":""}xác nhận`;
+    if(r.status_counts)s+=`<div class="muted">${Object.entries(r.status_counts).filter(([k,v])=>v).map(([k,v])=>`${(STAT[k]||["",k])[1]}: ${v}`).join(" · ")}</div>`;
+    for(const c of r.claims){if(c.status==="SUPPORTED"||(!c.status&&["supported","not_found","conclusion"].includes(c.verdict))||(c.status===null&&["not_found","conclusion","task"].includes(c.verdict)))continue;
+      const v=c.status?STAT[c.status]:(VERD[c.verdict]||["t-warn",c.verdict]);const why=c.status_reason||c.note;
+      s+=`<div class="item"><span class="tag ${v[0]}">${v[1]}</span>${esc(c.text.replace(/\s*\[\d+\]/g,"").slice(0,140))}${why?` <span class="muted">— ${esc(why)}</span>`:""}</div>`}
     const q=r.claims.filter(c=>c.quote);
     if(q.length){s+=`<details class="all"><summary>Xem câu gốc trong nguồn cho từng câu (${q.length})</summary>`;
       for(const c of q)s+=`<div class="item"><span class="tag ${(VERD[c.verdict]||["t-warn"])[0]}">${(VERD[c.verdict]||["",c.verdict])[1]}</span>${esc(c.text.replace(/\s*\[\d+\]/g,"").slice(0,160))}<div class="quote">«${esc(c.quote)}»</div></div>`;
@@ -915,6 +935,7 @@ async function ask(){
   const tick=setInterval(()=>{$("busy").innerHTML=`<span class="spin"></span> Đang tìm và trả lời… ${Math.round((Date.now()-t0)/1000)} s`},500);
   try{
     const r=await fetch("/api/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:q,doc:$("doc").value,subject:$("subj").value,
+      date_from:$("dfrom").value||null,date_to:$("dto").value||null,only:$("kind").value?[$("kind").value]:null,
       lang:$("lang").value,no_check:!$("check").checked,strict:$("strict").checked,second:$("second").checked,save:$("save").checked})});
     const j=await r.json();
     if(!r.ok||j.error){$("err").textContent=j.error||("Lỗi "+r.status)}

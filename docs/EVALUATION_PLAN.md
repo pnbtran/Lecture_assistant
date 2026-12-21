@@ -70,7 +70,8 @@ Với < 30 câu test, gần như không thay đổi nhỏ nào đạt CI > 0: kh
 
 ## 6. So sánh cấu hình truy xuất (v2.14)
 
-`eval.py ablate --split dev --configs baseline,rrf_k20,rrf_norm,dense_only,bm25_only,no_summary,expand,dedup[,rerank]`:
+`eval.py ablate --set data/eval/questions_v2.txt --split dev --configs rrf_k20,rrf_norm,no_phrase,dense_only,bm25_only,no_summary,no_expand,parent90,dedup,combined[,rerank]`
+(baseline luôn được thêm làm mốc; danh sách đầy đủ ở `app/retrieval.py`, `PRESETS`):
 mỗi câu hỏi được dịch + nhúng **một lần**, rồi mọi cấu hình xếp hạng trên cùng truy vấn — so sánh công bằng, không bị
 dao động của bước dịch. Kết quả lưu `data/eval/results/<giờ>-ablate.json`.
 
