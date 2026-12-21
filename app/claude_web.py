@@ -112,8 +112,8 @@ class WebReview:
             r.code = f"{secrets.randbelow(1000000):06d}"
         r.credential = hashlib.sha256(os.environ["ANTHROPIC_API_KEY"].encode()).hexdigest()
         now = time.monotonic()
-        r.deadline = min(now + 120, expires)
-        ttl = r.deadline - now
+        ttl = min(120.0, expires - now)       # tính trực tiếp: tránh sai số (now+120)-now > 120
+        r.deadline = now + ttl
         if ttl < 1:
             raise PermissionError()
         self.current = r

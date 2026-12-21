@@ -4,7 +4,7 @@ Mỗi mục: **Vấn đề · Nguyên nhân · Giải pháp · File · Tài nguy
 ID trong ngoặc tham chiếu `AUDIT_REPORT.md`. “Tài nguyên” là **ước tính trước khi đo** trừ khi ghi “đã đo”.
 Nguyên tắc chung: mọi thay đổi bật/tắt được bằng cấu hình; mặc định chỉ đổi khi eval cho bằng chứng; không ghi đè dữ liệu gốc.
 
-Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🔜 đề xuất.
+Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🚧 đang làm · 🔜 đề xuất.
 
 ---
 
@@ -21,7 +21,7 @@ Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🔜 đề xuất
 | Kiểm thử | Unit test cho mọi hàm chỉ số, parser cũ/mới, chia split, ứng viên; integration test `eval.py run --fast` với Ollama giả lập |
 | Nghiệm thu | `questions.txt` cũ chạy được, kết quả cũ đọc được; mỗi file kết quả có `run_config`; `compare` in delta + CI; mọi test xanh |
 
-## v2.14 — Advanced RAG ✅ (mặc định vẫn là baseline)
+## v2.14 — Advanced RAG 🚧 (mặc định vẫn là baseline)
 
 | | |
 |---|---|
@@ -34,7 +34,7 @@ Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🔜 đề xuất
 | Kiểm thử | Test tương đương baseline trên dữ liệu tổng hợp; test từng bộ lọc, mở rộng, khử trùng; test 5 trạng thái; test `doc_date` |
 | Nghiệm thu | Cấu hình mới chỉ thành mặc định khi trên tập **test**: Recall@5 hoặc MRR tăng và CI bootstrap 95 % của chênh lệch không chứa 0, Hallucination không tăng, P95 tăng < 30 % (xem `EVALUATION_PLAN.md`). Đến thời điểm bàn giao: **chưa có số đo trên máy thật → baseline giữ nguyên** |
 
-## v2.15 — Academic Assignment Intelligence ✅
+## v2.15 — Academic Assignment Intelligence 🚧
 
 | | |
 |---|---|
