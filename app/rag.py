@@ -713,10 +713,71 @@ def load_index_cached(idx: Path):
     return loaded
 
 
+def thesis_index_dir() -> Path | None:
+    """Chỉ mục của trợ lý luận văn (..\\thesis_assistant\\index), hoặc biến RA_THESIS_INDEX."""
+    env = os.environ.get("RA_THESIS_INDEX")
+    p = Path(env) if env else Path(__file__).resolve().parents[2] / "thesis_assistant" / "index"
+    return p if (p / "manifest.json").exists() else None
+
+
+_THESIS_BM25: dict[str, "BM25"] = {}
+
+
+def search_thesis_index(queries: list[str], qv, n: int = 3) -> list[dict]:
+    """Tìm thêm trong chỉ mục của trợ lý luận văn (chỉ ĐỌC, không ghi gì vào thư mục đó)."""
+    import numpy as np
+    idx = thesis_index_dir()
+    if idx is None:
+        return []
+    loaded = load_index_cached(idx)
+    if not loaded:
+        return []
+    man, chunks, E = loaded
+    if man.get("embed_model", EMBED_MODEL) != EMBED_MODEL or E.shape[1] != qv.shape[1]:
+        return []                                   # khác model nhúng: không so được
+    key = hashlib.sha1("|".join(str(c.get("id")) for c in chunks).encode()).hexdigest()
+    if key not in _THESIS_BM25:
+        toks = None
+        cache = idx / "bm25_tokens.json"
+        try:
+            d = json.loads(cache.read_text("utf-8"))
+            if d.get("n") == len(chunks) and d.get("ids") == [c.get("id") for c in chunks]:
+                toks = d["toks"]
+        except Exception:
+            toks = None
+        if toks is None:
+            toks = [tokenize(f"{c['doc']}\n{c['text']}") for c in chunks]
+        _THESIS_BM25.clear()
+        _THESIS_BM25[key] = BM25(toks)
+    bm = _THESIS_BM25[key]
+    ok = np.array([c.get("kind") in ("pdf", "table", "note") and not c.get("refs") for c in chunks])
+    dense = E @ qv.T
+    lists = [(dense[:, j], 1.0) for j in range(dense.shape[1])]
+    for qq in queries:
+        lists.append((np.asarray(bm.scores(tokenize(qq))), 1.0))
+    qp = query_pairs(queries)
+    if qp:
+        lists.append((np.asarray(bm.phrase_scores(qp)), 2.0))
+    rrf = np.zeros(len(chunks))
+    for sc, wt in lists:
+        sc = np.where(ok, sc, -np.inf)
+        for r, i in enumerate(np.argsort(-sc)[:60]):
+            if np.isfinite(sc[i]) and sc[i] > 0:
+                rrf[i] += wt / (60 + r)
+    sim = dense.max(axis=1)
+    out = []
+    for i in [i for i in np.argsort(-rrf) if rrf[i] > 0][:n]:
+        c = dict(chunks[i])
+        c.update(src="thesis", score=float(rrf[i]), sim=float(sim[i]), subject="(luận văn)",
+                 thesis_data=str(man.get("data") or ""))
+        out.append(c)
+    return out
+
+
 def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
            doc_filter: str | None = None, use_llm_rewrite: bool = True,
            subject: str | None = None, timings: dict | None = None,
-           exclude_files: set[str] | None = None) -> tuple[list[dict], list[str]]:
+           exclude_files: set[str] | None = None, thesis: bool = False) -> tuple[list[dict], list[str]]:
     import numpy as np
     timings = {} if timings is None else timings
     loaded = load_index_cached(idx)
@@ -803,6 +864,16 @@ def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
                 c["text"] = c["text"] + " " + extra.strip()
                 c["end"] = nx["end"]
         out.append(c)
+    if thesis:                              # tìm chung: thêm tối đa 3 trang tài liệu luận văn đủ gần nghĩa
+        try:
+            extra = search_thesis_index(queries, qv, n=3)
+        except Exception as e:
+            log(f"(không tìm được trong chỉ mục luận văn: {type(e).__name__}: {e})")
+            extra = []
+        best = max((c["sim"] for c in out), default=0.0)
+        extra = [c for c in extra if c["sim"] >= max(0.45, best - 0.12)]
+        if extra:
+            out = out[:max(k - len(extra), k // 2)] + extra
     return out, queries
 
 
@@ -811,6 +882,8 @@ def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
 # --------------------------------------------------------------------------- #
 
 def cite_label(c: dict, with_date: bool = False) -> str:
+    if c.get("src") == "thesis":
+        return "Tài liệu luận văn: " + cite_label({**c, "src": None})
     k = c["kind"]
     if with_date:
         dt = doc_date(c["doc"]) if k in ("lecture", "summary", "board") else None   # tên PDF '3.7' không phải ngày
@@ -982,11 +1055,29 @@ def quote_found(quote: str, texts: list[str]) -> bool:
         if not st:
             continue
         sset = set(st)
+        # từ (≥ 4 chữ) của câu trích mà nguồn KHÔNG có: tối đa 1 (lỗi nhận dạng); 2+ = câu đã bị sửa.
+        # 1 từ lệch chỉ được nhận nếu là lỗi chính tả, không phải từ trái nghĩa ('увеличивается' thay 'уменьшается')
+        missing = [w for w in q if w not in sset and len(w) >= 4]
+        if len(missing) > (1 if len(q) >= 8 else 0):
+            continue
+        if missing:
+            w = missing[0]
+            near = max((difflib.SequenceMatcher(None, w, x).ratio() for x in sset if abs(len(x) - len(w)) <= 3),
+                       default=0.0)
+            if near < 0.8 or any(w.startswith(a_) and any(x.startswith(b_) for x in sset)
+                                 for a0, b0 in _ANTONYMS for a_, b_ in ((a0, b0), (b0, a0))):
+                continue
         cov = sum(1 for w in q if w in sset) / len(q)
         run = difflib.SequenceMatcher(None, q, st, autojunk=False).find_longest_match(0, len(q), 0, len(st)).size
-        if (cov >= 0.75 and run >= min(4, len(q))) or (cov >= 0.9 and run >= 3):
+        if (cov >= 0.8 and run >= min(5, len(q))) or (cov >= 0.95 and run >= 3):
             return True
     return False
+
+
+_ANTONYMS = [("increas", "decreas"), ("увелич", "уменьш"), ("больш", "меньш"), ("выш", "ниж"), ("upper", "lower"),
+             ("higher", "lower"), ("tensi", "compress"), ("растяж", "сжат"), ("шарнир", "защемл"), ("острый", "тупой"),
+             ("остр", "туп"), ("stable", "unstable"), ("устойчив", "неустойчив"), ("возраст", "убыва"),
+             ("положит", "отрицат"), ("maxim", "minim"), ("максим", "миним"), ("верн", "неверн")]
 
 
 def verify(claims: list[dict], hits: list[dict], model: str | None = None, question: str = "",
@@ -1067,11 +1158,11 @@ def verify_answer(res: dict, question: str, strict: bool = False, model: str | N
 def answer(idx: Path, question: str, k: int = 8, lang: str = "vi", kinds: set[str] | None = None,
            doc_filter: str | None = None, show_context: bool = False, rewrite: bool = True,
            check: bool = True, strict: bool = False, second: bool = False, subject: str | None = None,
-           verify_model: str | None = None) -> dict:
+           verify_model: str | None = None, thesis: bool = False) -> dict:
     t0 = time.time()
     timings: dict = {}
     hits, queries = search(idx, question, k=k, kinds=kinds, doc_filter=doc_filter, use_llm_rewrite=rewrite,
-                           subject=subject, timings=timings)
+                           subject=subject, timings=timings, thesis=thesis)
     if not hits:
         return {"answer": "Không tìm thấy đoạn tài liệu nào phù hợp.", "sources": [], "hits": [], "queries": queries,
                 "timings": timings, "seconds": round(time.time() - t0, 1)}

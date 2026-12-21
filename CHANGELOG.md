@@ -2,7 +2,26 @@
 
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 
-## v2.10 — 02/12/2026 (bản hiện tại) — sửa lỗi sau rà soát
+## v2.12 — 09/12/2026 — 4 tính năng mới (bản hiện tại)
+- **Ôn thi theo môn** (`exam.py <môn>`, `on_thi.bat`, nút *Tạo bộ ôn thi* trên web cho môn đang chọn): mỗi ~10 phút lời
+  giảng → câu hỏi kiểu вопрос билета + đáp án ngắn + câu gốc nguyên văn (code kiểm tra có thật, gắn đúng phút).
+  Câu hỏi thi thật trong `data\exam\<môn>.txt` được trả lời bằng hỏi đáp có trích dẫn. Ra `data\exam\<môn>_on_thi.html`
+  (thẻ lật, mở được trên điện thoại), `.tsv` (Anki), `.md`. Lưu kết quả từng đoạn: thêm bài mới chỉ sinh câu cho bài mới.
+- **Tự xử lý ghi âm mới**: thả file vào `data\lectures\<môn>\`, chép xong ~2 phút app tự phiên âm + tóm tắt + cập nhật
+  chỉ mục (ô *tự xử lý ghi âm mới* trên web, bật sẵn; lưu ở `data\settings.json`). Không mở web: `tu_dong_phien_am.bat`.
+  Hai cách dùng chung khoá `data\lecture_out\.auto.lock` nên không chạy chồng.
+- **Tìm chung hai trợ lý**: ô *+ tài liệu luận văn* → thêm tối đa 3 trang bài báo/luận văn cũ (chỉ mục của trợ lý luận văn,
+  chỉ đọc) đủ gần nghĩa vào nguồn; “Mở trang” mở đúng PDF (đường `/media/thesis/`, chỉ trong `thesis_assistant\data`).
+- **Gợi ý thuật ngữ**: sau mỗi bài (và `goi_y_thuat_ngu.bat`) → `data\glossary\<môn>.goi_y.txt`: từ Whisper nghe lạ (không
+  có trong từ điển, gặp ≥ 2 lần) + từ đúng gần giống nhất (glossary, thuật ngữ của trợ lý luận văn, từ quen của môn).
+  Đổi `?` → `+` rồi `goi_y_thuat_ngu.bat accept <môn>`; `-` = bỏ qua luôn.
+- Kiểm tra câu gốc chặt hơn: câu trích bị đổi 1 từ trái nghĩa (tăng/giảm, острый/тупой, шарнир/защемл…) không còn được nhận.
+
+## v2.11 — 09/12/2026 — rà soát bảo mật chung
+- `start_assistant.bat` bật Ollama với `OLLAMA_HOST=127.0.0.1:11434` (không lỡ mở ra mạng).
+- `security_check.py` kiểm tra cả cổng 8766 của trợ lý luận văn (báo riêng khi đang bật chế độ điện thoại).
+
+## v2.10 — 02/12/2026 — sửa lỗi sau rà soát
 - **Chỉ mục làm lại từ PowerShell khi web đang mở** không còn làm hỏng mọi câu hỏi (lỗi
   “operands could not be broadcast”): bộ nhớ tạm BM25 nhận ra danh sách đoạn đã đổi và tự làm mới.
 - **Ghi chỉ mục an toàn khi bị ngắt** (máy ngủ, mất điện): ghi ra file tạm, đánh dấu `index.commit` khi đã đủ,

@@ -106,6 +106,16 @@ Dùng khi có một file đề, hướng dẫn hoặc bài giải mẫu chia the
 
 ---
 
+### Mới ở v2.12
+- **Ghi âm mới tự xử lý:** chép file vào `data\lectures\<môn>\` là xong — khi web đang mở (ô *tự xử lý ghi âm mới* bật sẵn)
+  khoảng 2 phút sau app tự phiên âm, tóm tắt, cập nhật chỉ mục. Không mở web thì bấm đúp `tu_dong_phien_am.bat`.
+- **Ôn thi:** chọn môn ở ô *Môn* → bấm *Tạo bộ ôn thi* → `data\exam\<môn>_on_thi.html` (thẻ lật; gửi file sang điện thoại
+  để ôn), `<môn>_on_thi.tsv` (Anki → File → Import). Có danh sách câu hỏi thi của thầy: chép vào `data\exam\<môn>.txt`
+  (mỗi dòng một câu) rồi bấm lại — mỗi câu được trả lời kèm phút bài giảng.
+- **+ tài liệu luận văn:** tick ô này khi hỏi để tìm cả trong bài báo / luận văn cũ của trợ lý luận văn.
+- **Gợi ý thuật ngữ:** sau mỗi bài, xem `data\glossary\<môn>.goi_y.txt` — đổi `?` thành `+` ở dòng đúng rồi chạy
+  `goi_y_thuat_ngu.bat accept <môn>` (PowerShell: `.\goi_y_thuat_ngu.bat accept динамика`), rồi *Cập nhật chỉ mục*.
+
 ## 2. Dòng lệnh (PowerShell)
 
 `$env:RA_PYTHON` = Python của dự án (`runtime\python_env\Scripts\python.exe`), do `setup.ps1` đặt sẵn.

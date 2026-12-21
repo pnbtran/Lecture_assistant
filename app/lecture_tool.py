@@ -1189,6 +1189,12 @@ def process(audio: Path, args) -> None:
     log("[4/4] Viết báo cáo...")
     rpt = write_report(outdir, stem, meta, kws, summ, gloss, args.lang)
     log(f"Xong: {rpt}")
+    if folder and root:                 # gợi ý từ Whisper nghe sai -> data\glossary\<môn>.goi_y.txt
+        try:
+            import terms
+            terms.suggest(root.parent, folder)
+        except Exception as e:
+            log(f"(không lập được gợi ý thuật ngữ: {type(e).__name__}: {e})")
 
 
 def main() -> None:

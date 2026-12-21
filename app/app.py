@@ -152,6 +152,13 @@ def safe_under(base: Path, rel: str) -> Path | None:
         return None
 
 
+def thesis_data_dir() -> Path | None:
+    """Thư mục data của trợ lý luận văn: cạnh thư mục chỉ mục của nó (không lấy đường dẫn từ yêu cầu web)."""
+    idx = rag.thesis_index_dir()
+    d = idx.parent / "data" if idx else None
+    return d if d and d.is_dir() else None
+
+
 def source_payload(c: dict, n: int) -> dict:
     d = {"n": n, "kind": c["kind"], "doc": c["doc"], "label": rag.cite_label(c), "subject": c.get("subject", ""),
          "text": re.sub(r"\s+", " ", c["text"]).strip()[:1200]}
@@ -171,7 +178,7 @@ def source_payload(c: dict, n: int) -> dict:
     if c["kind"] in ("pdf", "table", "note"):
         rel = c.get("file", "")
         if rel:
-            url = "/media/data/" + urllib.parse.quote(rel.replace("\\", "/"))
+            url = ("/media/thesis/" if c.get("src") == "thesis" else "/media/data/") + urllib.parse.quote(rel.replace("\\", "/"))
             if c["kind"] == "pdf":
                 url += f"#page={c.get('page', 1)}"
             d["open"] = url
@@ -261,6 +268,57 @@ def job_lectures(subject: str, lang: str):
             print(f"[!] Lỗi với {p.name}: {type(e).__name__}: {e}")
     lt._MODEL_CACHE.clear()          # trả VRAM cho Ollama
     job_index()
+
+
+SETTINGS_P = DATA / "settings.json"
+
+
+def settings() -> dict:
+    try:
+        return {"auto_process": True, **json.loads(SETTINGS_P.read_text("utf-8"))}
+    except Exception:
+        return {"auto_process": True}
+
+
+def save_settings(**kw) -> None:
+    s = {**settings(), **kw}
+    tmp = SETTINGS_P.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s, ensure_ascii=False, indent=1), "utf-8")
+    os.replace(tmp, SETTINGS_P)
+
+
+AUTO = {"last": "", "pending": 0}
+
+
+def auto_loop():
+    """Ghi âm mới thả vào data\\lectures -> tự phiên âm + tóm tắt + chỉ mục khi app rảnh (xem watch.py)."""
+    import watch
+    while True:
+        time.sleep(60)
+        try:
+            if not settings().get("auto_process") or JOB["running"]:
+                continue
+            new = watch.pending(DATA)
+            AUTO["pending"] = len(new)
+            if not new or not watch.take_lock(DATA):
+                continue
+
+            def work(new=new):
+                try:
+                    job_lectures("Строительная механика", "vi")
+                finally:
+                    watch.release_lock(DATA)
+            if run_job(f"Tự xử lý ghi âm mới: {', '.join(p.name for p in new)[:120]}", work):
+                AUTO["last"] = time.strftime("%H:%M")
+            else:
+                watch.release_lock(DATA)
+        except Exception as e:
+            print(f"(tự xử lý: {type(e).__name__}: {e})")
+
+
+def job_exam(subject: str):
+    import exam
+    exam.run(subject, 2, DATA, INDEX)
 
 
 def job_task(name: str, subject: str | None, check: bool):
@@ -383,12 +441,17 @@ class H(BaseHTTPRequestHandler):
                 "job": {k: JOB[k] for k in ("running", "name", "ok")} | {"log": JOB["log"][-25:]},
                 "data": str(DATA), "models": {"chat": rag.CHAT_MODEL, "verify": rag.VERIFY_MODEL},
                 "task_time": TASK.get("time"),
+                "auto": {"on": bool(settings().get("auto_process")), **AUTO},
             })
         if path.startswith("/media/lectures/"):
             p = safe_under(DATA / "lectures", path[len("/media/lectures/"):])
             return self._file(p) if p else self._send(404, b"not found", "text/plain")
         if path.startswith("/media/data/"):
             p = safe_under(DATA, path[len("/media/data/"):])
+            return self._file(p) if p else self._send(404, b"not found", "text/plain")
+        if path.startswith("/media/thesis/"):              # PDF của trợ lý luận văn (khi tìm chung)
+            td = thesis_data_dir()
+            p = safe_under(td, path[len("/media/thesis/"):]) if td else None
             return self._file(p) if p else self._send(404, b"not found", "text/plain")
         if path == "/api/task":
             return self._json(TASK or {})
@@ -430,6 +493,18 @@ class H(BaseHTTPRequestHandler):
             subj = None if subj in (None, "", "__all__", "(chung)") else str(subj)
             ok = run_job(f"Phân tích đề: {name}", lambda: job_task(name, subj, bool(body.get("check"))))
             return self._json({"started": ok, "busy": not ok})
+        if u.path == "/api/exam":
+            subj = str(body.get("subject") or "")
+            known = {rag.subject_of(c.get("file", "")) for c in (rag.load_index_cached(INDEX) or (None, []))[1]
+                     if c.get("kind") == "lecture"} - {""}
+            if subj not in known:                         # chỉ nhận tên môn có thật trong chỉ mục
+                return self._json({"error": "Chọn một môn (ô “Môn”) có bài giảng đã xử lý trước."}, 400)
+            ok = run_job(f"Tạo bộ ôn thi: {subj} (~15 s / 10 phút bài giảng, làm tiếp được)", lambda: job_exam(subj))
+            return self._json({"started": ok, "busy": not ok})
+        if u.path == "/api/settings":
+            if "auto_process" in body:
+                save_settings(auto_process=bool(body.get("auto_process")))
+            return self._json(settings())
         if u.path == "/api/process":
             subject = str(body.get("subject") or "Строительная механика")
             lang = "ru" if body.get("lang") == "ru" else "vi"
@@ -460,7 +535,7 @@ class H(BaseHTTPRequestHandler):
             with LLM_LOCK:          # trả lời trước; kiểm tra chéo chạy ở yêu cầu thứ hai (/api/check)
                 res = rag.answer(INDEX, q, k=k, lang="ru" if body.get("lang") == "ru" else "vi",
                                  kinds=kinds, doc_filter=(body.get("doc") or None), check=False,
-                                 second=bool(body.get("second")), subject=subj)
+                                 second=bool(body.get("second")), subject=subj, thesis=bool(body.get("thesis")))
         except SystemExit as e:
             return self._json({"error": str(e)}, 500)
         except Exception as e:
@@ -593,6 +668,7 @@ details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top
       <label><input type="checkbox" id="check" checked> kiểm tra chéo</label>
       <label><input type="checkbox" id="strict"> bỏ câu không có nguồn</label>
       <label><input type="checkbox" id="second"> ý kiến thứ hai</label>
+      <label title="Tìm thêm trong bài báo / luận văn cũ của trợ lý luận văn"><input type="checkbox" id="thesis"> + tài liệu luận văn</label>
     </div>
     <div class="err" id="err"></div>
   </div>
@@ -606,6 +682,8 @@ details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top
     <div class="row" style="margin-top:12px">
       <button id="btnIndex">Cập nhật chỉ mục</button>
       <button id="btnProc">Xử lý bài giảng mới</button>
+      <button id="btnExam" title="Câu hỏi + đáp án + phút thầy nói cho môn đang chọn -> data\\exam\\&lt;môn&gt;_on_thi.html (mở được trên điện thoại)">Tạo bộ ôn thi</button>
+      <label title="Thả file ghi âm vào data\\lectures\\<môn>; chép xong ~2 phút app tự phiên âm, tóm tắt, cập nhật chỉ mục"><input type="checkbox" id="auto"> tự xử lý ghi âm mới</label>
     </div>
     <div class="muted" style="margin-top:6px">Mỗi môn một thư mục con: <code>data\lectures\&lt;môn&gt;</code>, <code>data\papers\&lt;môn&gt;</code>, <code>data\notes\&lt;môn&gt;</code>. Ảnh bảng: <code>data\boards\&lt;môn&gt;\&lt;tên bài&gt;</code>. Sửa thuật ngữ: <code>data\glossary\&lt;môn&gt;.txt</code>.</div>
     <div class="log" id="log" style="display:none"></div>
@@ -716,7 +794,7 @@ async function ask(){
   const tick=setInterval(()=>{$("busy").innerHTML=`<span class="spin"></span> Đang tìm và trả lời… ${Math.round((Date.now()-t0)/1000)} s`},500);
   try{
     const r=await fetch("/api/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:q,doc:$("doc").value,subject:$("subj").value,
-      lang:$("lang").value,no_check:!$("check").checked,strict:$("strict").checked,second:$("second").checked})});
+      lang:$("lang").value,no_check:!$("check").checked,strict:$("strict").checked,second:$("second").checked,thesis:$("thesis").checked})});
     const j=await r.json();
     if(!r.ok||j.error){$("err").textContent=j.error||("Lỗi "+r.status)}
     else{render(j,!!j.check_id);
@@ -749,7 +827,8 @@ async function status(){
     sel.value=[...sel.options].some(o=>o.value===cur)?cur:"";
     const L=$("log"),run=j.job.running;
     if(run||j.job.log.length){L.style.display="block";L.textContent=(run?"⏳ ":(j.job.ok?"✓ ":"✗ "))+j.job.name+"\n"+j.job.log.join("\n");L.scrollTop=L.scrollHeight}
-    $("btnIndex").disabled=$("btnProc").disabled=run;
+    $("btnIndex").disabled=$("btnProc").disabled=$("btnExam").disabled=run;
+    if(j.auto&&document.activeElement!==$("auto"))$("auto").checked=j.auto.on;
     if(lastJobRunning&&!run){loadHist();if(j.task_time&&j.task_time!==lastTask)loadTask()}lastJobRunning=run;
   }catch(e){$("docinfo").textContent="Mất kết nối với app."}
 }
@@ -760,6 +839,8 @@ $("btnTask").onclick=()=>{const d=$("doc").value;$("err").textContent="";
   $("result").innerHTML=`<div class="card muted"><span class="spin"></span> Đang phân tích «${esc(d)}»… mỗi bước ~15–25 s, tiến độ hiện ở khung bên phải.</div>`;
   job("/api/task",{doc:d,subject:$("subj").value,check:$("check").checked})};
 $("subj").onchange=()=>{try{localStorage.setItem("ra_subj",$("subj").value)}catch(e){}status()};
+$("btnExam").onclick=()=>{const s=$("subj").value;if(!s||s==="__all__"||s==="(chung)"){alert("Chọn một môn ở ô “Môn” trước.");return}job("/api/exam",{subject:s})};
+$("auto").onchange=async e=>{await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({auto_process:e.target.checked})});status()};
 $("btnProc").onclick=()=>{const s=prompt("Bài nằm trong thư mục môn sẽ tự lấy tên môn theo thư mục.\nTên môn (tiếng Nga) cho các bài nằm thẳng trong data\\lectures:","Строительная механика");if(s!==null)job("/api/process",{subject:s,lang:$("lang").value})};
 async function loadHist(){try{const h=await (await fetch("/api/history")).json();
   $("hist").innerHTML=h.length?h.slice(0,15).map(x=>`<div data-q="${esc(x.question)}" title="${esc(x.time)}">${esc(x.question)}</div>`).join(""):'<span class="muted">Chưa có.</span>'}catch(e){}}
@@ -774,6 +855,9 @@ def main():
     print(f"Trợ lý bài giảng đang chạy: {url}")
     print(f"Dữ liệu: {DATA}   |   Chỉ mục: {INDEX}")
     print("Đóng cửa sổ này (hoặc Ctrl+C) để tắt.")
+    threading.Thread(target=auto_loop, daemon=True).start()
+    if settings().get("auto_process"):
+        print("Tự xử lý ghi âm mới: BẬT (thả file vào data\\lectures\\<môn>, tắt bằng ô trên web).")
     if "--no-browser" not in sys.argv:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:

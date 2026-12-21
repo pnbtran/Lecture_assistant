@@ -30,7 +30,7 @@ for _st in (sys.stdout, sys.stderr):
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-PORTS = {8765: "trợ lý (web)", 11434: "Ollama"}
+PORTS = {8765: "trợ lý bài giảng (web)", 8766: "trợ lý luận văn (web)", 11434: "Ollama"}
 RESULTS: list[tuple[str, str, str, str]] = []    # (mức, mục, kết quả, việc cần làm)
 
 
@@ -91,9 +91,13 @@ def check_ports() -> None:
         addrs = sorted(set(seen[p]))
         if not addrs:
             add("?", f"Cổng {p} ({name})", "không chạy lúc kiểm tra",
-                "Mở start_assistant.bat rồi chạy lại để kiểm tra phần này.")
+                {8765: "Mở start_assistant.bat", 8766: "Mở start_thesis.bat"}.get(p, "Mở Ollama")
+                + " rồi chạy lại để kiểm tra phần này.")
         elif all(a in ("127.0.0.1", "::1") for a in addrs):
             add("OK", f"Cổng {p} ({name})", "chỉ mở trong máy (" + ", ".join(addrs) + ")")
+        elif p == 8766 and "0.0.0.0" not in addrs and "::" not in addrs:
+            add("CANH BAO", f"Cổng {p} ({name})", "chế độ điện thoại đang bật: " + ", ".join(addrs),
+                "Bình thường nếu bạn vừa mở start_thesis_phone.bat ở mạng riêng. Không bật ở Wi-Fi công cộng.")
         else:
             add("NGUY HIEM", f"Cổng {p} ({name})", "MỞ RA MẠNG: " + ", ".join(addrs),
                 "Máy khác cùng Wi-Fi điều khiển được. Xoá biến OLLAMA_HOST / RA_HOST, khởi động lại.")
@@ -220,7 +224,7 @@ def check_write() -> None:
 
 
 def main() -> None:
-    print("=== Kiểm tra an toàn — trợ lý bài giảng ===\n", flush=True)
+    print("=== Kiểm tra an toàn — trợ lý bài giảng + luận văn ===\n", flush=True)
     for fn in (check_admin, check_ports, check_env, check_write, check_ollama, check_git, check_python, check_packages):
         try:
             fn()
