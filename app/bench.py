@@ -10,6 +10,8 @@ Kết quả: bảng trên màn hình + thư mục <LECTURE_TOOL_OUT>\\bench\\<t�
 """
 from __future__ import annotations
 
+import offline
+
 import argparse
 import gc
 import json
@@ -89,7 +91,7 @@ def load(name, device, model_dir):
     lt.setup_cuda_dlls()
     from faster_whisper import WhisperModel
     ct = "float16" if device == "cuda" else "int8"
-    return WhisperModel(name, device=device, compute_type=ct, download_root=model_dir)
+    return WhisperModel(name, device=device, compute_type=ct, local_files_only=True, download_root=model_dir)
 
 
 def run_one(model, audio, batched, kw):
@@ -119,7 +121,7 @@ def main():
     ap.add_argument("--only", default="", help="chỉ chạy các cấu hình có tên chứa chuỗi này, vd 3_,5_")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--model-dir", default=os.environ.get("LECTURE_TOOL_MODEL_DIR"))
-    ap.add_argument("--out", default=os.environ.get("LECTURE_TOOL_OUT", "lecture_out"))
+    ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "data" / "lecture_out"))
     args = ap.parse_args()
 
     audio_path = Path(args.audio)

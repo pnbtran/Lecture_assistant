@@ -8,7 +8,7 @@ terms.py — gợi ý thuật ngữ Whisper nghe sai, để bạn duyệt nhanh 
 Cách làm (không cần model, vài giây):
   1. Đọc mọi bản phiên âm của môn (đã sửa theo glossary hiện có).
   2. Tìm từ tiếng Nga KHÔNG có trong từ điển (pymorphy3), dài ≥ 5 chữ, gặp ≥ 2 lần (hoặc trong bài mới nhất).
-  3. Tìm từ ĐÚNG gần giống nhất trong: glossary của môn, thuật ngữ của trợ lý luận văn (nếu có), và các từ có trong
+  3. Tìm từ ĐÚNG gần giống nhất trong: glossary của môn, và các từ có trong
      từ điển xuất hiện nhiều trong chính môn đó. Giống ≥ 75% -> gợi ý "sai => đúng".
 Kết quả: data\\glossary\\<môn>.goi_y.txt — mỗi dòng bắt đầu bằng "?". Đổi "?" thành "+" ở dòng ĐÚNG
 (có thể sửa vế phải), rồi chạy `terms.py accept <môn>` (hoặc tự chép dòng sang <môn>.txt, bỏ dấu "+").
@@ -52,18 +52,6 @@ def subjects(data: Path) -> list[str]:
 
 def seg_files(data: Path, subj: str) -> list[Path]:
     return sorted((data / "lecture_out" / subj).rglob("*.segments.jsonl"), key=lambda p: p.stat().st_mtime)
-
-
-def thesis_terms() -> set[str]:
-    """Thuật ngữ tiếng Nga của trợ lý luận văn (out\\study.json) — nguồn từ ĐÚNG chính tả, đã qua kiểm tra."""
-    p = Path(__file__).resolve().parents[2] / "thesis_assistant" / "out" / "study.json"
-    out = set()
-    try:
-        for v in json.loads(p.read_text("utf-8")).get("vocab", []):
-            out.update(w.lower() for w in WORD.findall(str(v.get("ru", ""))) if len(w) >= 4)
-    except Exception:
-        pass
-    return out
 
 
 def ignored(data: Path, subj: str) -> set[str]:
@@ -124,7 +112,7 @@ def suggest(data: Path, subj: str, min_count: int = 2, top: int = 80) -> Path | 
                     a, b = max(0, m.start() - 40), m.end() + 40
                     where[w] = (f.name.replace(".segments.jsonl", ""), lt.fmt_ts(s["start"]), s["text"][a:b].strip())
     skip = ignored(data, subj)
-    pool = set(gl.forms) | thesis_terms() | {w for w, c in known_freq.items() if c >= 3}
+    pool = set(gl.forms) | {w for w, c in known_freq.items() if c >= 3}
     by_len: dict[int, list[str]] = defaultdict(list)
     for w in pool:
         by_len[len(w)].append(w)

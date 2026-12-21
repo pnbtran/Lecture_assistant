@@ -1,4 +1,8 @@
 @echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "OLLAMA_NO_CLOUD=1"
+set "OLLAMA_HOST=127.0.0.1:11434"
+set "OLLAMA_ORIGINS="
 chcp 65001 >nul
 if not defined RA_PYTHON set "RA_PYTHON=%~dp0..\runtime\python_env\Scripts\python.exe"
 rem Mot ban Ollama duy nhat: ..\Ollama (ung dung Ollama, tu cap nhat)
@@ -6,7 +10,6 @@ if not defined RA_OLLAMA set "RA_OLLAMA=%~dp0..\Ollama\ollama.exe"
 title Tro ly bai giang (dong cua so nay de tat)
 cd /d "%~dp0app"
 rem Bat may chu Ollama neu chua chay (flash attention + KV cache 8-bit)
-set "OLLAMA_HOST=127.0.0.1:11434"
 set "OLLAMA_FLASH_ATTENTION=1"
 set "OLLAMA_KV_CACHE_TYPE=q8_0"
 rem 2 model cung luc: bge-m3 (CPU, tim kiem) + Qwen (GPU) -> khong phai nap lai Qwen moi cau hoi

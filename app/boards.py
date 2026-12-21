@@ -17,6 +17,8 @@ tạo file  start.txt  trong thư mục ảnh, ghi giờ bắt đầu ghi âm, v
 """
 from __future__ import annotations
 
+import offline
+
 import argparse
 import base64
 import io
@@ -46,8 +48,7 @@ def log(msg: str = "") -> None:
 
 
 def default_data_dir() -> Path:
-    out = os.environ.get("LECTURE_TOOL_OUT")
-    return Path(out).parent if out else Path(__file__).resolve().parent.parent / "data"
+    return Path(__file__).resolve().parent.parent / "data"
 
 
 # --------------------------------------------------------------------------- #
@@ -59,7 +60,11 @@ def photo_time(p: Path) -> datetime | None:
     local_tz = datetime.now().astimezone().tzinfo
     try:
         from PIL import Image
+        if p.stat().st_size > 50 * 1024**2:
+            raise ValueError("Ảnh vượt giới hạn")
         with Image.open(p) as im:
+            if im.width * im.height > 25_000_000 or im.format not in {"JPEG", "PNG", "WEBP"}:
+                raise ValueError("Ảnh vượt giới hạn hoặc sai định dạng")
             ex = im.getexif()
             sub = ex.get_ifd(0x8769) if ex else {}
             raw = sub.get(36867) or ex.get(306)                  # DateTimeOriginal / DateTime
@@ -107,21 +112,22 @@ OCR_PROMPT = (
 def _image_b64(p: Path, max_side: int = 1600) -> str:
     try:
         from PIL import Image, ImageOps
+        if p.stat().st_size > 50 * 1024**2:
+            raise ValueError("Ảnh vượt giới hạn")
         with Image.open(p) as im:
+            if im.width * im.height > 25_000_000 or im.format not in {"JPEG", "PNG", "WEBP"}:
+                raise ValueError("Ảnh vượt giới hạn hoặc sai định dạng")
             im = ImageOps.exif_transpose(im).convert("RGB")
             im.thumbnail((max_side, max_side))
             buf = io.BytesIO()
             im.save(buf, "JPEG", quality=88)
             return base64.b64encode(buf.getvalue()).decode()
     except Exception:
-        return base64.b64encode(p.read_bytes()).decode()
+        raise ValueError("Không thể xử lý ảnh an toàn") from None
 
 
 def ocr_photo(p: Path) -> str:
-    import requests
-    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-    host = host if host.startswith("http") else "http://" + host
-    r = requests.post(f"{host}/api/generate", timeout=600, json={
+    r = offline.request("/api/generate", timeout=600, json={
         "model": OCR_MODEL, "prompt": OCR_PROMPT, "images": [_image_b64(p)], "stream": False,
         "options": {"temperature": 0.0, "num_predict": 900, "num_ctx": 8192}})
     r.raise_for_status()

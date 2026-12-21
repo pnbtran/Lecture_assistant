@@ -1,11 +1,13 @@
 @echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
+set "OLLAMA_NO_CLOUD=1"
+set "OLLAMA_HOST=127.0.0.1:11434"
+set "OLLAMA_ORIGINS="
 chcp 65001 >nul
 if not defined RA_PYTHON set "RA_PYTHON=%~dp0..\runtime\python_env\Scripts\python.exe"
 if not defined RA_OLLAMA set "RA_OLLAMA=%~dp0..\Ollama\ollama.exe"
 title Tao bo on thi
 cd /d "%~dp0app"
-set "OLLAMA_HOST=127.0.0.1:11434"
 set "OLLAMA_FLASH_ATTENTION=1"
 set "OLLAMA_KV_CACHE_TYPE=q8_0"
 tasklist /FI "IMAGENAME eq ollama.exe" 2>nul | find /I "ollama.exe" >nul

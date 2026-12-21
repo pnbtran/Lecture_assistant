@@ -177,6 +177,8 @@ def card_src(c: dict) -> str:
 
 
 def write_outputs(ed: Path, subj: str, cards: list[dict]) -> Path:
+    if not subj or Path(subj).name != subj or subj in (".", "..") or ":" in subj:
+        raise ValueError("Tên môn không hợp lệ")
     e = html.escape
     md = [f"# Ôn thi — {subj} ({len(cards)} câu, {time.strftime('%d.%m.%Y')})\n"]
     tsv = []
@@ -185,7 +187,10 @@ def write_outputs(ed: Path, subj: str, cards: list[dict]) -> Path:
                   + f"\n{c['a_vi']}\n\n> Nguồn: {card_src(c)}" + (f" — «{c['quote']}»" if c.get("quote") else "") + "\n")
         front = e(c["q_ru"]) + (f"<br><i>{e(c['q_vi'])}</i>" if c.get("q_vi") else "")
         back = e(c["a_vi"]).replace("\n", "<br>") + f"<br><small>{e(card_src(c))}</small>"
-        tsv.append(f"{front}\t{back}\t{subj}".replace("\n", " "))
+        def cell(value):
+            value = " ".join(value.split())
+            return "'" + value if value.startswith(("=", "+", "-", "@")) else value
+        tsv.append("\t".join(map(cell, (front, back, subj))))
     (ed / f"{subj}_on_thi.md").write_text("\n".join(md), "utf-8")
     (ed / f"{subj}_on_thi.tsv").write_text("\n".join(tsv) + "\n", "utf-8")
     data = json.dumps([{"q": c["q_ru"], "qv": c.get("q_vi", ""), "a": c["a_vi"], "s": card_src(c),
@@ -193,9 +198,7 @@ def write_outputs(ed: Path, subj: str, cards: list[dict]) -> Path:
                       ensure_ascii=False).replace("</", "<\\/")
     page = f"""<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ôn thi — {e(subj)}</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>body{{font:17px/1.55 system-ui,sans-serif;margin:0;background:#f7f6f3;color:#1f1e1c}}.top{{padding:12px 16px;background:#fff;border-bottom:1px solid #e4e1da;position:sticky;top:0}}
 .card{{background:#fff;margin:16px;padding:18px;border-radius:14px;border:1px solid #e4e1da;min-height:180px}}.q{{font-weight:600;font-size:19px}}.qv{{color:#666;font-style:italic;margin-top:6px}}
 .a{{margin-top:14px;white-space:pre-wrap}}.s{{color:#777;font-size:13px;margin-top:10px}}.quote{{color:#25603a;font-size:13px;margin-top:6px}}
@@ -205,7 +208,7 @@ button.y{{background:#1f1e1c;color:#fff}}.hint{{color:#999;text-align:center;mar
 <label><input type="checkbox" id="tk"> chỉ câu thi thật</label></div>
 <div class="card" id="c"></div><div class="bar"><button id="no">Chưa nhớ</button><button class="y" id="yes">Đã nhớ</button></div>
 <script>
-const D={data};const K="on_thi_{e(subj)}";let S={{}};try{{S=JSON.parse(localStorage.getItem(K)||"{{}}")}}catch(_){{}}
+const D={data};const S=Object.create(null);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[c]));
 let deck=[],i=0,shown=false;
 function build(){{deck=D.filter(x=>(!document.getElementById("only").checked||!(S[x.q]>=2))&&(!document.getElementById("tk").checked||x.ticket));
@@ -214,8 +217,8 @@ function draw(){{const c=document.getElementById("c");document.getElementById("c
  if(!deck.length){{c.innerHTML='<div class="hint">Đã nhớ hết. Bỏ tick “chỉ câu chưa nhớ” để ôn lại.</div>';return}}
  const x=deck[i%deck.length];c.innerHTML=`<div class="q">${{esc(x.q)}}</div>`+(x.qv?`<div class="qv">${{esc(x.qv)}}</div>`:"")+
   (shown?`<div class="a">${{esc(x.a)}}</div><div class="s">${{esc(x.s)}}</div>`+(x.quote?`<div class="quote">«${{esc(x.quote)}}»</div>`:""):`<div class="hint">Chạm để xem đáp án</div>`);
- try{{if(window.renderMathInElement)renderMathInElement(c,{{delimiters:[{{left:"$$",right:"$$",display:true}},{{left:"$",right:"$",display:false}}],throwOnError:false}})}}catch(_){{}}}}
-function mark(ok){{if(!deck.length)return;const x=deck[i%deck.length];S[x.q]=ok?(S[x.q]||0)+1:0;try{{localStorage.setItem(K,JSON.stringify(S))}}catch(_){{}}
+}}
+function mark(ok){{if(!deck.length)return;const x=deck[i%deck.length];S[x.q]=ok?(S[x.q]||0)+1:0;
  if(ok&&S[x.q]>=2&&document.getElementById("only").checked)deck.splice(i%deck.length,1);else i++;shown=false;draw()}}
 document.getElementById("c").onclick=()=>{{shown=!shown;draw()}};document.getElementById("yes").onclick=()=>mark(true);
 document.getElementById("no").onclick=()=>mark(false);document.getElementById("only").onchange=build;document.getElementById("tk").onchange=build;
@@ -227,6 +230,8 @@ addEventListener("load",build);
 
 
 def run(subject_folder: str, per: int = 2, data: Path | None = None, idx: Path | None = None) -> Path:
+    if not subject_folder or Path(subject_folder).name != subject_folder or subject_folder in (".", "..") or ":" in subject_folder:
+        raise ValueError("Tên môn không hợp lệ")
     data = data or rag.default_data_dir()
     idx = idx or rag.default_index_dir(data)
     loaded = rag.load_index_cached(idx)

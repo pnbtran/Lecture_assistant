@@ -1,6 +1,67 @@
+# Lecture Assistant 2.13.0-rc.1 · Bản thử nghiệm ngày 21/12/2026
+
+Chỉ thử trong thư mục riêng với dữ liệu giả. Không ghi đè bản đang dùng. Trình cài vẫn bị khóa. Cần runtime Python đã có của dự án. Từ thư mục giải nén, chạy PowerShell như sau.
+
+```powershell
+$py = 'D:\research_assistant\runtime\python_env\Scripts\python.exe'
+& $py -B -X utf8 -m unittest discover -s tests
+& $py -B app/eval.py --help
+```
+
+Khi hỏi trên web, chọn lưu trước khi gửi nếu muốn phản hồi. Lịch sử và phản hồi chứa nội dung riêng tư. Chỉ đánh dấu dùng làm câu kiểm thử khi đồng ý tái sử dụng. Lệnh `eval.py candidates --from feedback` lấy phản hồi mới nhất đã đánh dấu. Lệnh `eval.py candidates --from lectures --subject TEN_MON` dùng mô hình tại máy. Câu ứng viên cần duyệt thủ công. Không tự nhập lịch sử.
+
+Dùng `eval.py migrate` để tạo questions_v2.txt rồi chỉ rõ `run --set data/eval/questions_v2.txt --split dev`. Lệnh run mặc định vẫn đọc questions.txt. Kết quả lưu riêng trên máy. So sánh hai lượt cùng điều kiện bằng `eval.py compare prev last`.
+
+Các hướng dẫn cũ bên dưới chỉ áp dụng khi phù hợp với chính sách bảo mật trong docs/security. Chưa nghiệm thu quyền Windows, bản sao lưu độc lập, mô hình thật hoặc Claude thật.
+
 # Trợ lý bài giảng (Lecture Assistant) — ghi âm bài giảng tiếng Nga → văn bản, tóm tắt, hỏi đáp có trích dẫn
 
-Mọi thứ chạy **trên laptop của bạn** (Whisper + Ollama), lưu trên ổ D, không gửi dữ liệu ra ngoài.
+## v2.12.2 · Bản thử nghiệm OFFLINE
+
+Mặc định dùng Whisper có sẵn và Ollama tại 127.0.0.1:11434. Không tự tải model hay tự chọn cloud. Xác minh daemon và model nội bộ trước khi sử dụng học liệu thật. Trình cài setup.ps1 đang bị khóa.
+
+Mở bằng start_assistant.bat và dùng tab được mở tự động. Phiên 30 phút, khởi động lại để lấy phiên mới. Chế độ --no-browser chỉ dành cho tác vụ nền. Lần đầu cần bấm **Cập nhật chỉ mục** để tạo index/lecture-v2 riêng, không tự chuyển lịch sử và chỉ mục cũ. Không tìm liên dự án. Công thức trên thẻ ôn thi hiển thị dạng chữ, tiến độ chỉ giữ trong phiên trang. Hãy tạo lại trang ôn thi, bản HTML cũ có thể còn tải CDN.
+
+Xem docs/security/HARDENING_2_12_2.md để biết giới hạn và cách kiểm thử.
+
+### Gọi Claude API có xác nhận
+
+#### Tóm tắt bài giảng riêng tư trên web
+
+1. Đặt bài giảng trong data/lectures theo cấu trúc môn học hiện có. Khởi động lại start_assistant.bat từ môi trường đã thiết lập ANTHROPIC_API_KEY. Không nhập khóa vào trang web.
+2. Trong tab tự mở, bấm **Tóm tắt bằng Claude** cạnh **Hỏi**. Chọn một bản ghi, nhập ID model Claude được phép sử dụng và chọn tiếng Việt hoặc tiếng Nga.
+3. Chọn **Phiên âm và xem trước**. Whisper large-v3 phải có sẵn trên máy. Nếu máy đang lập chỉ mục hoặc xử lý bài khác, đợi công việc kết thúc rồi thử lại. Chưa có yêu cầu nào gửi tới Claude ở bước này.
+4. Đọc hết JSON và kiểm tra quyền chia sẻ. Nếu cần, nhập đúng cụm trong lời giảng rồi chọn **Che và xem lại**. Chỉ nội dung của lần gửi hiện tại được che. Mỗi lần sửa tạo bản xem trước và mã mới.
+5. Đánh dấu ô xác nhận quyền chia sẻ, nhập mã sáu chữ số đang hiển thị và bấm **Gửi một lần cho Claude** trong tối đa 120 giây. Mỗi đoạn và lần tổng hợp cuối cần được duyệt riêng. **Hủy và đóng** hoặc Esc trước khi gửi sẽ dừng lượt. Không thể thu hồi phần đã gửi. Dữ liệu rời máy và từng yêu cầu có thể tính phí.
+6. Xem kết quả ngay trong hộp thoại hoặc mở summary.txt trong thư mục index/claude-private được hiển thị. Các phần đã hoàn tất và bản phiên âm vẫn ở trên máy nếu dừng. Nếu mở lại tác vụ, ứng dụng tạo thư mục mới và cần duyệt lại từng yêu cầu.
+
+Không có thao tác tự gửi sau khi mở web, đăng nhập, chọn tệp, hết giờ hoặc mất kết nối. Không dùng nhãn public cho bài riêng tư. [Biên bản kiểm thử web](docs/security/CLAUDE_WEB_REPORT.md).
+
+#### Tệp công khai hoặc giả lập qua CLI
+
+Mặc định auto vẫn chỉ dùng Ollama. Web, watcher và các tệp BAT không tự chọn Claude. Với **một tệp công khai có quyền chia sẻ hoặc giả lập**, mở PowerShell tương tác tại gốc dự án. Dùng khóa ANTHROPIC_API_KEY đã thiết lập và thay tên tệp, model bằng giá trị của bạn. Không nhập khóa vào lệnh hoặc báo cáo.
+
+~~~powershell
+& ..\runtime\python_env\Scripts\python.exe -B -X utf8 app\lecture_tool.py "C:\PublicSamples\demo.wav" --llm claude --claude-data public --llm-model "claude-REPLACE"
+~~~
+
+Thay toàn bộ claude-REPLACE bằng ID model thật. Dùng --claude-data synthetic với mẫu giả. Chỉ dùng tệp đơn trên ổ cố định ngoài cây research_assistant. Không nhận thư mục, bảng thuật ngữ hay prompt riêng. Kết quả ghi ở index/claude-public theo thư mục mới từng lần. Whisper phiên âm tại máy, sau đó màn hình hiện toàn bộ nội dung dự kiến gửi tới api.anthropic.com/v1/messages. Đọc kỹ và nhập mã GUI hiện trên màn hình trong 120 giây để duyệt **mỗi** yêu cầu. Enter để hủy. Một bài có thể tạo nhiều yêu cầu tính phí. Không lưu lựa chọn qua lần gửi kế tiếp.
+
+#### Một bài giảng riêng tư qua CLI
+
+Mở PowerShell tương tác ở gốc Lecture Assistant. Dùng khóa ANTHROPIC_API_KEY đã thiết lập, không đưa khóa vào lệnh. Thay đường dẫn mẫu bằng **một tệp** trong data/lectures và thay toàn bộ ID model mẫu bằng model Claude mà tài khoản được phép dùng.
+
+~~~powershell
+& ..\runtime\python_env\Scripts\python.exe -B -X utf8 app\lecture_tool.py ".\data\lectures\MonHoc\Bai01.m4a" --llm claude --claude-data private --llm-model "ID-MODEL-CLAUDE" --lang vi
+~~~
+
+1. Whisper phiên âm tại máy. Không dùng thư mục, liên kết, tham số --subject, --terms, --prompt hoặc --force. Mỗi lượt có thư mục riêng trong index/claude-private, không dùng lại lịch sử. Đầu ra --out không thay đổi vị trí này.
+2. Kiểm tra quyền chia sẻ với Anthropic. Đọc toàn bộ JSON trên terminal. Tên môn và tên tệp không được thêm vào prompt. Tên người nói và thông tin riêng có thể nằm ngay trong lời giảng.
+3. Nhập CHE rồi nhập đúng cụm cần ẩn. Ứng dụng thay mọi lần xuất hiện trong yêu cầu hiện tại, hiển thị lại nội dung và cấp mã mới. Lặp lại nếu cần. Bản phiên âm tại máy và các yêu cầu khác không tự được che.
+4. Chỉ khi đồng ý mới nhập GUI cùng mã hiển thị trong 120 giây. Enter hoặc Esc hủy. Không gửi khi im lặng hoặc sai mã. Mỗi đoạn và phần tổng hợp đều cần duyệt riêng. Mỗi yêu cầu có thể tính phí. Không thể thu hồi yêu cầu đã gửi.
+5. Mở summary.txt ở thư mục đã in. Các tệp part-*.txt đã hoàn tất được giữ lại nếu dừng. Chạy lại tạo lượt mới, có thể lặp chi phí nếu duyệt lại. Không dùng máy hoặc terminal dùng chung khi xem trước.
+
+Xem [chính sách](docs/security/SECURITY_POLICY.md) và [biên bản kiểm thử](docs/security/CLAUDE_PRIVATE_REPORT.md). Nếu chưa rõ quyền chia sẻ, giữ auto hoặc dùng --llm none. Không gắn nhãn public hay synthetic cho dữ liệu riêng tư.
 
 **Phạm vi:** chỉ tài liệu **môn học** (ghi âm, ảnh chụp bảng, slide, đề bài, giáo trình). Bài báo, luận văn cũ và
 `Tran_tong_quan.xlsx` thuộc **trợ lý luận văn** (`..\thesis_assistant`), không đưa vào đây.
@@ -99,7 +160,7 @@ Dùng khi có một file đề, hướng dẫn hoặc bài giải mẫu chia the
   - nền vàng = chỉ đúng một phần, hoặc **không dẫn được câu gốc**
   - nền đỏ = nguồn không nói điều này / không trích nguồn / đúng nguồn nhưng nói về việc khác
 - Dưới câu trả lời có thời gian từng bước (dịch câu hỏi · tìm · trả lời · kiểm tra chéo) — để biết chậm ở đâu.
-- Lịch sử lưu ở `index\history.jsonl` (dùng để tạo bộ câu hỏi chấm điểm, xem mục 3).
+- Mặc định không lưu hội thoại. Chọn lưu trên web hoặc dùng --save để ghi index/lecture-v2/lecture_history.jsonl. eval.py init tạo mẫu riêng.
 
 > **Kiểm tra chéo không bắt được mọi lỗi.** Có câu gốc chỉ chứng tỏ nguồn có nói điều gần như vậy; câu trả lời vẫn có thể
 > *ghép nhầm khái niệm giữa hai bài*. Với công thức, số liệu, hạn nộp, yêu cầu kiểm tra: luôn bấm “Nghe” để xác nhận.
@@ -112,7 +173,6 @@ Dùng khi có một file đề, hướng dẫn hoặc bài giải mẫu chia the
 - **Ôn thi:** chọn môn ở ô *Môn* → bấm *Tạo bộ ôn thi* → `data\exam\<môn>_on_thi.html` (thẻ lật; gửi file sang điện thoại
   để ôn), `<môn>_on_thi.tsv` (Anki → File → Import). Có danh sách câu hỏi thi của thầy: chép vào `data\exam\<môn>.txt`
   (mỗi dòng một câu) rồi bấm lại — mỗi câu được trả lời kèm phút bài giảng.
-- **+ tài liệu luận văn:** tick ô này khi hỏi để tìm cả trong bài báo / luận văn cũ của trợ lý luận văn.
 - **Gợi ý thuật ngữ:** sau mỗi bài, xem `data\glossary\<môn>.goi_y.txt` — đổi `?` thành `+` ở dòng đúng rồi chạy
   `goi_y_thuat_ngu.bat accept <môn>` (PowerShell: `.\goi_y_thuat_ngu.bat accept динамика`), rồi *Cập nhật chỉ mục*.
 
@@ -189,6 +249,22 @@ Quy trình mỗi khi đổi một thứ (glossary, model, prompt, cấu hình t�
 
 Ví dụ so model kiểm tra chéo: `eval.py run --tag qwen` rồi `eval.py run --tag gemma --verify-model gemma3:4b`.
 
+### Từ v2.13: chỉ số đầy đủ, tập dev/test, phản hồi, so sánh có khoảng tin cậy
+```powershell
+& $env:RA_PYTHON eval.py migrate                       # một lần: tạo data\eval\questions_v2.txt (file cũ giữ nguyên)
+& $env:RA_PYTHON eval.py run --fast --split dev --tag thu-nghiem
+& $env:RA_PYTHON eval.py run --split test --tag chot   # chỉ khi đã chọn xong cấu hình
+& $env:RA_PYTHON eval.py compare prev last             # chênh lệch + khoảng tin cậy 95 %; chứa 0 = chưa rõ
+& $env:RA_PYTHON eval.py candidates --from history,feedback      # câu ỨNG VIÊN ra file mới, chờ bạn duyệt
+& $env:RA_PYTHON eval.py candidates --from lectures --mon динамика   # model cục bộ đề xuất câu từ bản phiên âm
+& $env:RA_PYTHON -m unittest discover -s ..\tests     # kiểm thử tự động (không cần Ollama)
+```
+- Mỗi chỉ số in kèm nhóm **[tự động] / [LLM chấm] / [người dùng]** — số do LLM chấm chỉ dùng để so tương đối.
+- Câu `STATUS: pending_review` **không được chấm**: sửa SOURCE/MUST rồi đổi thành `verified`. Định dạng: đầu `app\evalset.py`.
+- Dưới mỗi câu trả lời trên web có hàng **Phản hồi** (Chính xác / Sai nội dung / Sai nguồn / Dịch sai / Sai công thức /
+  Thiếu thông tin / Nhập đáp án đúng). Tick “dùng làm câu kiểm thử” để câu đó thành ứng viên. Lưu ở `data\feedback\`.
+- Chi tiết định nghĩa và tiêu chí chấp nhận: `docs\EVALUATION_PLAN.md`.
+
 ---
 
 ## 4. Thư mục trên ổ D
@@ -212,11 +288,11 @@ D:\research_assistant\
     data\glossary\        thuật ngữ đúng + lỗi nhận dạng theo môn
     data\eval\            bộ câu hỏi chấm điểm + kết quả các lần chạy
     data\subjects.json     tên thư mục môn -> tên môn tiếng Nga (tùy chọn)
-    index\                chỉ mục hỏi đáp + history.jsonl
+    index\lecture-v2\     chỉ mục và lịch sử tự chọn
   thesis_assistant\       trợ lý luận văn (repo riêng)
 ```
 
-**Sao lưu**: `lecture_assistant\data\` và `lecture_assistant\index\` là dữ liệu của bạn. `runtime\` tải lại được (`setup.ps1`).
+**Sao lưu**: `lecture_assistant\data\` và `lecture_assistant\index\` là dữ liệu của bạn. Giữ riêng bản runtime đã xác minh.
 
 ---
 
@@ -251,13 +327,9 @@ D:\research_assistant\
 
 ## 7. An toàn
 
-- **Kiểm tra định kỳ (mỗi tháng, hoặc sau khi cài thêm gì):** bấm đúp `security_check.bat`. Nó báo
-  `OK / CẢNH BÁO / NGUY HIỂM` cho: quyền chạy, cổng mở ra mạng, biến môi trường Ollama, quyền ghi thư mục,
-  phiên bản Ollama / Git / Python, lỗ hổng đã công bố của từng thư viện Python (tra pypi.org). Chỉ đọc, không sửa gì.
-- **Không chạy bằng quyền Administrator.** Không đặt `OLLAMA_HOST=0.0.0.0` hay `OLLAMA_ORIGINS=*`.
-- **Phiên bản thư viện cố định:** `requirements-lock.txt` (tạo bằng `pip freeze`) — `setup.ps1` cài đúng bộ này.
-  Khi nâng một thư viện: cài bản mới → chạy thử → `& $env:RA_PYTHON -m pip freeze | Set-Content -Encoding ascii requirements-lock.txt` → PR.
-- **Cập nhật code qua Pull request** (nhánh `main` được khoá): xem `Files changed`, đợi CodeQL xanh rồi mới Merge.
+- security_check.bat chỉ kiểm tra quyền chạy, cổng và biến môi trường cục bộ. Không tra cứu CVE, không ghi thử hoặc xuất báo cáo.
+- Không dùng Administrator, không mở LAN. Không cài gói từ lock thiếu hash hoặc thay đổi runtime chung.
+- Kiểm thử ngoại tuyến từ gốc dự án bằng Python của dự án với tham số -I -B -X utf8 tests/test_security.py.
 - Không chia sẻ `data\` và `index\` (có bản chép bài giảng, tên người khác, lịch sử hỏi).
 
 ## 8. Sự cố thường gặp

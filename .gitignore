@@ -30,3 +30,17 @@ __pycache__/
 *.npy
 *.jsonl
 task_*.txt
+
+# v2.12.2: private exports outside data/
+*.srt
+*.csv
+*.tsv
+*.xlsm
+*.sqlite*
+*.db
+*.log
+*.transcript.*
+*_on_thi.*
+*.bak
+*.pem
+*.pfx

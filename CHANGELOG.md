@@ -1,8 +1,28 @@
 # Lịch sử thay đổi — Trợ lý bài giảng
 
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
+Tài liệu đánh giá kiến trúc & lộ trình: `docs\AUDIT_REPORT.md`, `docs\ARCHITECTURE.md`, `docs\ROADMAP.md`, `docs\EVALUATION_PLAN.md`.
 
-## v2.12 — 09/12/2026 — 4 tính năng mới (bản hiện tại)
+## v2.13.0-rc.1 — 21/12/2026 — Evaluation & Reliability (nhánh `dev/v2.13-v2.15`, chưa merge)
+- **Chỉ số mới** (`app/metrics.py`): Recall@1/3/5/k, MRR, Citation precision/recall, Answer correctness, Faithfulness,
+  Hallucination rate, Abstention accuracy (tách câu bẫy / từ chối nhầm), độ trễ P50/P95, RAM đỉnh (tiến trình Python),
+  VRAM đỉnh (toàn GPU, `nvidia-smi`). Mỗi chỉ số ghi nhóm: **tự động / LLM chấm / người dùng**.
+- **Bộ câu hỏi mở rộng** (`app/evalset.py`): khoá mới ID, CAT, SPLIT, STATUS, ORIGIN, REF, NOTE — file cũ đọc nguyên vẹn.
+  `eval.py migrate` tạo `questions_v2.txt` (không sửa `questions.txt`). Câu chưa duyệt (`pending_review`) không được chấm.
+  `--split dev|test`, `--category`, `--include-pending`.
+- **Câu ứng viên**: `eval.py candidates --from feedback hoặc --from lectures --subject TEN_MON` → file mới `candidates-*.txt`, luôn `pending_review`;
+  câu do model cục bộ đề xuất phải có câu gốc thật trong bản phiên âm.
+- **Phản hồi trên web**: dưới câu trả lời đã chọn lưu — Chính xác / Sai nội dung / Sai nguồn / Dịch sai / Sai công thức /
+  Thiếu thông tin / Nhập đáp án đúng / “dùng làm câu kiểm thử”. Lưu `data\feedback\feedback.jsonl` (chỉ ghi thêm).
+  Lịch sử hỏi có thêm `id`, `subject` (dòng cũ không đổi).
+- **Cấu hình mỗi lần chạy** (`app/runinfo.py`) lưu trong file kết quả: model, hash prompt, cấu hình truy xuất, phiên bản
+  glossary, bộ câu hỏi, chỉ mục, Git nếu có. Không truy vấn danh sách model đang nạp.
+- `eval.py compare A B` (vd `compare prev last`): chênh lệch các chỉ số truy xuất, MUST, faithfulness, độ trễ + khoảng tin cậy bootstrap 95 % + số câu đổi hạng.
+  `compare` không tham số vẫn in bảng cũ.
+- Kiểm thử: `tests/` (unittest có sẵn trong Python, không cần cài thêm) — chạy `& $env:RA_PYTHON -m unittest discover -s tests`.
+- Thuật toán tìm kiếm / trả lời **không đổi** trong bản này.
+
+## v2.12 — 09/12/2026 — 4 tính năng mới
 - **Ôn thi theo môn** (`exam.py <môn>`, `on_thi.bat`, nút *Tạo bộ ôn thi* trên web cho môn đang chọn): mỗi ~10 phút lời
   giảng → câu hỏi kiểu вопрос билета + đáp án ngắn + câu gốc nguyên văn (code kiểm tra có thật, gắn đúng phút).
   Câu hỏi thi thật trong `data\exam\<môn>.txt` được trả lời bằng hỏi đáp có trích dẫn. Ra `data\exam\<môn>_on_thi.html`
