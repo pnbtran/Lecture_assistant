@@ -44,3 +44,18 @@ task_*.txt
 *.bak
 *.pem
 *.pfx
+
+# Local caches, logs, temporary databases and credentials
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+logs/
+*.log.*
+*.db-*
+*.db.*
+*.tmp
+*.temp
+.env.*
+!.env.example
+*.local.bat

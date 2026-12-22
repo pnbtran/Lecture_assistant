@@ -94,7 +94,7 @@ def allowed_staged(name):
     return bool(re.fullmatch(
         r"(?:app/[a-zA-Z0-9_]+\.py|tests/(?:test_[a-zA-Z0-9_]+|_helpers)\.py|"
         r"docs/(?:security/)?[A-Z0-9_]+\.md|(?:README|AGENTS|CHANGELOG)\.md|"
-        r"requirements(?:-lock)?\.txt|\.gitignore|setup\.ps1|"
+        r"\.github/pull_request_template\.md|requirements(?:-lock)?\.txt|\.gitignore|setup\.ps1|"
         r"(?:start_assistant|on_thi|phien_am|tu_dong_phien_am|goi_y_thuat_ngu|security_check)\.bat)", name))
 
 
@@ -111,6 +111,34 @@ def check_staged():
     add("NGUY HIEM" if blocked else "OK", "Git staging", f"{blocked} đường dẫn ngoài danh sách")
 
 
+# Heuristic only. Check every outgoing commit, including a secret later removed.
+_SECRET = re.compile(
+    r"(?i)(?:\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{12,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
+    r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|bearer\s+[\w.-]{12,}|"
+    r"""(?:api[_-]?key|password|secret|token)["']?\s*[:=]\s*["']?[\w./+=-]{12,})""")
+
+
+def scan_outgoing(base):
+    """Use the verified full base SHA. Never echo matching lines or Git diagnostics."""
+    if not re.fullmatch("[0-9a-f]{40}", base):
+        return 2
+
+    def git(*args):
+        return subprocess.run(["git", "--no-pager", "-c", "core.fsmonitor=false", *args],
+                              cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                              check=True, timeout=30).stdout
+    try:
+        git("merge-base", "--is-ancestor", base, "HEAD")
+        changes = git("log", "--format=%B", "--diff-merges=first-parent", "--no-ext-diff",
+                      "--no-textconv", "--no-renames", "--no-color", "-U0", "-p", base + "..HEAD", "--")
+        for line in changes.decode("utf-8").splitlines():
+            if line.startswith("Binary files ") or _SECRET.search(line):
+                return 1
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return 2
+    return 0
+
+
 def main() -> None:
     print("=== Kiểm tra an toàn — trợ lý bài giảng + luận văn ===\n", flush=True)
     for fn in (check_admin, check_ports, check_env, check_staged):
@@ -124,4 +152,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--outgoing"]:
+        code = scan_outgoing(sys.argv[2]) if len(sys.argv) == 3 else 2
+        print(("Scan passed", "Review required", "Scan incomplete")[code])
+        sys.exit(code)
     main()
