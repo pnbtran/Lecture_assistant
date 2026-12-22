@@ -22,6 +22,7 @@
 18. Đánh giá nguồn, giấy phép, phiên bản, toàn vẹn và quyền thực thi của dependency/model mới. Không tự cài, tải, cập nhật hoặc bật trust_remote_code.
 19. Lập danh mục mọi kết nối ngoài, mục đích, đích, trường dữ liệu, người duyệt và hạn. Ghi quyết định đã lọc bí mật.
 20. Không đánh dấu hoàn thành khi chưa báo cáo kiểm thử bỏ qua, lý do, rủi ro và kế hoạch kiểm lại.
+21. Windows với Python 3.12 là môi trường triển khai chính. Các kết quả kiểm thử chỉ trên Linux không được coi là bằng chứng đầy đủ cho khả năng tương thích với Windows. Mọi khía cạnh đặc thù của từng nền tảng — bao gồm quản lý tài nguyên, khóa tệp, xử lý đường dẫn, mã hóa và hành vi của bảng điều khiển (console) — đều phải được xác minh một cách rõ ràng trước khi phát hành.
 
 ## Definition of Done cho mỗi tính năng
 
