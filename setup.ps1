@@ -1,13 +1,10 @@
 ﻿# setup.ps1 - dung moi truong cho tro ly bai giang (va runtime dung chung voi tro ly luan van), MOI THU TREN O D:
 # Bo cuc:  <Root>\runtime\ (Python, Ollama, model)  +  <Root>\lecture_assistant\ (repo nay)
-# Chay (khong can Administrator):
-#     powershell -ExecutionPolicy Bypass -File .\setup_G0.ps1
-# Chay lai nhieu lan van an toan (buoc nao xong roi se bo qua).
 param(
     [string]$Root = "D:\research_assistant",
     [switch]$SkipModels
 )
-$ErrorActionPreference = "Stop"
+throw "OFFLINE v2.12.2: setup disabled pending verified lock, installer and model digests."
 $ProgressPreference = "SilentlyContinue"
 
 function Step($m) { Write-Host ""; Write-Host "=== $m" -ForegroundColor Cyan }

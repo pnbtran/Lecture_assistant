@@ -6,7 +6,7 @@ Quy trình (mỗi bước lưu file riêng, chạy lại sẽ bỏ qua bước �
   1. Phiên âm  : faster-whisper (chạy offline trên máy bạn), có VAD, ghi dần ra đĩa
                  -> nếu bị ngắt giữa chừng thì chạy lại sẽ làm tiếp từ chỗ dở.
   2. Từ khóa   : pymorphy3 (đưa về nguyên dạng) + wordfreq (loại từ thông dụng), chạy offline.
-  3. Tóm tắt   : map-reduce qua LLM (Claude / Gemini / Ollama) -> outline theo mốc thời gian,
+  3. Tóm tắt   : map-reduce qua LLM (Ollama offline) -> outline theo mốc thời gian,
                  thuật ngữ + giải thích, thông báo của giảng viên, câu hỏi ôn tập.
   4. Báo cáo   : <tên>.report.md
 
@@ -15,6 +15,8 @@ Ví dụ:
   python lecture_tool.py bai1.mp3 --llm none            # chỉ phiên âm + từ khóa
 """
 from __future__ import annotations
+
+import offline
 
 import argparse
 import json
@@ -125,7 +127,7 @@ def check_gpu(args) -> None:
     try:
         import numpy as np
         from faster_whisper import WhisperModel
-        m = WhisperModel("tiny", device="cuda", compute_type="float16", download_root=args.model_dir)
+        m = WhisperModel("tiny", device="cuda", compute_type="float16", local_files_only=True, download_root=args.model_dir)
         segs, _ = m.transcribe(np.zeros(16000 * 5, dtype=np.float32), language="ru")
         list(segs)
         log("OK: Whisper chạy được trên GPU (float16).")
@@ -157,10 +159,10 @@ def get_model(args):
         setup_cuda_dlls()
         from faster_whisper import WhisperModel
         log(f"[1/4] Nạp model Whisper '{args.model}' ({device}, {compute}) "
-            f"— lần đầu sẽ tải về, có thể vài GB...")
+            f"— chỉ dùng model có sẵn")
         _MODEL_CACHE[key] = WhisperModel(
             args.model, device=device, compute_type=compute,
-            cpu_threads=args.threads, download_root=args.model_dir,
+            cpu_threads=args.threads, local_files_only=True, download_root=args.model_dir,
         )
     return _MODEL_CACHE[key], device
 
@@ -247,7 +249,7 @@ def transcribe(audio: Path, outdir: Path, args) -> tuple[list[dict], dict]:
     from faster_whisper import decode_audio
 
     model, device = get_model(args)
-    log(f"      Đọc audio: {audio.name}")
+    log("      Đọc audio tại máy" if getattr(args, "claude_data", None) == "private" else f"      Đọc audio: {audio.name}")
     wav = decode_audio(str(audio), sampling_rate=16000)
     total = len(wav) / 16000.0
     import numpy as np
@@ -770,10 +772,12 @@ def load_segments(seg_path: Path, data_dir: Path | None = None, subject_folder: 
 
 class LLM:
     def __init__(self, kind: str, model: str | None):
+        if kind != "ollama":
+            raise ValueError("OFFLINE: chỉ cho phép Ollama")
         self.kind = kind
-        defaults = {"claude": "claude-sonnet-5-5", "gemini": "gemini-2.5-flash",
-                    "ollama": "qwen3.5:9b"}
-        self.model = model or defaults[kind]
+        self.model = model or "qwen3.5:9b"
+        if self.model not in offline.MODELS:
+            raise ValueError("OFFLINE: model chưa duyệt")
 
     def __call__(self, prompt: str, max_tokens: int = 4096) -> str:
         last = None
@@ -784,36 +788,12 @@ class LLM:
                 return self._call(prompt, max_tokens)
             except Exception as e:          # mạng / quota / rate limit
                 last = e
-                log(f"      (lỗi gọi LLM: {type(e).__name__}: {str(e)[:120]} — thử lại)")
-        raise RuntimeError(f"Gọi LLM thất bại: {last}")
+                log(f"      (lỗi gọi LLM: {type(e).__name__} — thử lại)")
+        raise RuntimeError(f"Gọi LLM thất bại: {type(last).__name__}")
 
     def _call(self, prompt: str, max_tokens: int) -> str:
-        if self.kind == "claude":
-            import anthropic
-            client = anthropic.Anthropic()          # đọc ANTHROPIC_API_KEY
-            msg = client.messages.create(
-                model=self.model, max_tokens=max_tokens,
-                messages=[{"role": "user", "content": prompt}])
-            return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
-        import requests
-        if self.kind == "gemini":
-            key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-            url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-                   f"{self.model}:generateContent")
-            r = requests.post(
-                url, headers={"x-goog-api-key": key or ""}, timeout=300,
-                json={"contents": [{"parts": [{"text": prompt}]}],
-                      "generationConfig": {"maxOutputTokens": max_tokens,
-                                           "responseMimeType": "application/json"}})
-            r.raise_for_status()
-            parts = r.json()["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts)
         if self.kind == "ollama":
-            host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-            if not host.startswith("http"):
-                host = "http://" + host
-            r = requests.post(
-                f"{host}/api/generate", timeout=1800,
+            r = offline.request("/api/generate", timeout=1800,
                 json={"model": self.model, "prompt": prompt, "stream": False, "format": "json",
                       "think": False,   # tắt "suy nghĩ" của Qwen3.x: nhanh hơn nhiều, JSON gọn hơn
                       "options": {"num_ctx": int(os.environ.get("LECTURE_TOOL_NUM_CTX", "8192")),
@@ -990,13 +970,13 @@ H = {
                outline="Nội dung theo thời gian", kw="Từ khóa tự động (theo nguyên dạng)",
                term="Từ khóa", cnt="Số lần", at="Xuất hiện lần đầu", terms="Thuật ngữ và giải thích",
                q="Câu hỏi ôn tập", gloss="Thuật ngữ trong danh sách của bạn", nollm=
-               "_Chưa có tóm tắt (chạy với --llm claude|gemini|ollama để tạo)._"),
+               "_Chưa có tóm tắt (chạy với --llm ollama để tạo)._"),
     "ru": dict(title="Конспект лекции", src="Источник", dur="Длительность", model="Модель распознавания",
                overview="Краткое содержание", take="Главное", admin="Объявления преподавателя",
                outline="Содержание по времени", kw="Ключевые слова (автоматически)",
                term="Термин", cnt="Раз", at="Впервые", terms="Термины и пояснения",
                q="Вопросы для повторения", gloss="Термины из вашего списка", nollm=
-               "_Краткое содержание не создано (запустите с --llm claude|gemini|ollama)._"),
+               "_Краткое содержание не создано (запустите с --llm ollama)._"),
 }
 
 
@@ -1058,20 +1038,16 @@ def write_report(outdir: Path, stem: str, meta: dict, kws: list[dict], summ: dic
 # Chạy chính
 # --------------------------------------------------------------------------- #
 
-def choose_llm(args) -> LLM | None:
+def choose_llm(args):
     kind = args.llm
+    if kind == "claude":
+        from claude_optin import Claude
+        return Claude(args.llm_model, getattr(args, "claude_data", None))
     if kind == "auto":
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            kind = "claude"
-        elif os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
-            kind = "gemini"
-        elif ollama_running():
-            kind = "ollama"
-            log("      Tóm tắt bằng Ollama trên máy (không thấy khoá API nào).")
-        else:
-            log("[!] Ollama chưa chạy và không có khoá API -> CHƯA tóm tắt bài này. "
-                "Mở start_assistant.bat rồi chạy lại lệnh (phần phiên âm đã lưu, không phải làm lại).")
+        if not ollama_running():
+            log("OFFLINE: Ollama chưa sẵn sàng, bỏ qua tóm tắt.")
             return None
+        kind = "ollama"
     if kind == "none":
         return None
     return LLM(kind, args.llm_model)
@@ -1103,10 +1079,7 @@ def audio_recorded_at(audio: Path):
 
 def ollama_running() -> bool:
     try:
-        import requests
-        host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-        host = host if host.startswith("http") else "http://" + host
-        requests.get(f"{host}/api/version", timeout=3).raise_for_status()
+        offline.request("/api/version", timeout=3).raise_for_status()
         return True
     except Exception:
         return False
@@ -1146,7 +1119,11 @@ def subject_name(folder: str, data_dir: Path | None) -> str:
 
 
 def process(audio: Path, args) -> None:
-    folder = subject_folder(audio)
+    external = args.llm == "claude"
+    if external:
+        from claude_optin import source_file
+        audio = source_file(audio)
+    folder = "" if external else subject_folder(audio)
     outdir = Path(args.out) / folder / audio.stem if folder else Path(args.out) / audio.stem
     if folder:                          # file nằm trong thư mục môn: tên môn lấy từ thư mục (ưu tiên hơn --subject)
         root = lectures_root(audio)
@@ -1163,8 +1140,8 @@ def process(audio: Path, args) -> None:
         rec = audio_recorded_at(audio)
         meta["recorded_at"] = rec.isoformat() if rec else None
         (outdir / f"{stem}.meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
-    root = lectures_root(audio)
-    gl = load_glossary(root.parent if root else None, folder)
+    root = None if external else lectures_root(audio)
+    gl = None if external else load_glossary(root.parent if root else None, folder)
     if gl:
         segs, changes = apply_glossary(segs, gl)
         write_corrections(changes, outdir / f"{stem}.corrections.tsv")
@@ -1185,17 +1162,25 @@ def process(audio: Path, args) -> None:
         try:
             summ = summarize(paras, llm, args, outdir / f"{stem}.summary.json")
         except Exception as e:
+            if external:
+                raise SystemExit("Claude đã dừng. Giữ kết quả cục bộ, không tự gửi lại.") from None
             log(f"[!] Bước tóm tắt lỗi: {e}\n    Phiên âm + từ khóa vẫn được lưu; chạy lại để làm tiếp.")
     log("[4/4] Viết báo cáo...")
     rpt = write_report(outdir, stem, meta, kws, summ, gloss, args.lang)
     log(f"Xong: {rpt}")
+    if folder and root:                 # gợi ý từ Whisper nghe sai -> data\glossary\<môn>.goi_y.txt
+        try:
+            import terms
+            terms.suggest(root.parent, folder)
+        except Exception as e:
+            log(f"(không lập được gợi ý thuật ngữ: {type(e).__name__}: {e})")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Audio bài giảng (tiếng Nga) -> phiên âm, tóm tắt, từ khóa")
     ap.add_argument("audio", nargs="*", help="file audio/video (mp3, m4a, wav, mp4, ...)")
-    ap.add_argument("--out", default=os.environ.get("LECTURE_TOOL_OUT", "lecture_out"),
-                    help="thư mục kết quả (mặc định: biến LECTURE_TOOL_OUT hoặc ./lecture_out)")
+    ap.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "data" / "lecture_out"),
+                    help="thư mục kết quả (mặc định: data/lecture_out)")
     ap.add_argument("--subject", default="", help='tên môn, vd "Строительная механика"')
     ap.add_argument("--lang", choices=["vi", "ru"], default="vi", help="ngôn ngữ của bản tóm tắt")
     ap.add_argument("--model", default="large-v3",
@@ -1221,7 +1206,9 @@ def main() -> None:
     ap.add_argument("--terms", default=None,
                     help="file .txt danh sách thuật ngữ của bạn (mỗi dòng 1 thuật ngữ tiếng Nga)")
     ap.add_argument("--keywords", type=int, default=30, help="số từ khóa tự động")
-    ap.add_argument("--llm", choices=["auto", "none", "claude", "gemini", "ollama"], default="auto")
+    ap.add_argument("--llm", choices=["auto", "none", "ollama", "claude"], default="auto")
+    ap.add_argument("--claude-data", choices=["public", "synthetic", "private"],
+                    help="private: một bài trong data/lectures, duyệt từng lần gửi")
     ap.add_argument("--llm-model", default=None, help="tên model LLM (mặc định theo từng nhà cung cấp)")
     ap.add_argument("--chunk-min", type=int, default=10, help="mỗi phần tóm tắt dài ~ bao nhiêu phút")
     ap.add_argument("--chunk-chars", type=int, default=12000, help="giới hạn ký tự mỗi phần")
@@ -1229,6 +1216,8 @@ def main() -> None:
     ap.add_argument("--check-gpu", action="store_true", help="kiểm tra Whisper có chạy được trên GPU không")
     args = ap.parse_args()
 
+    if args.claude_data and args.llm != "claude":
+        ap.error("--claude-data chỉ dùng cùng --llm claude")
     if args.check_gpu:
         check_gpu(args)
         return
@@ -1236,6 +1225,35 @@ def main() -> None:
         ap.error("cần ít nhất một file audio (hoặc dùng --check-gpu)")
 
     exts = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma", ".mp4", ".mkv", ".webm", ".mov"}
+    if args.llm == "claude":
+        from claude_optin import source_file
+        if len(args.audio) != 1 or not args.claude_data or args.terms or args.prompt:
+            ap.error("Claude cần đúng một tệp, loại dữ liệu rõ ràng, không dùng prompt hoặc bảng thuật ngữ riêng")
+        if args.claude_data == "private":
+            from claude_optin import private_summary
+            if args.subject or args.force or args.chunk_min <= 0 or not 1 <= args.chunk_chars <= 24000:
+                ap.error("Không dùng --subject, --force hoặc kích thước đoạn không hợp lệ với private")
+            try:
+                source = source_file(args.audio[0], private=True)
+                if source.suffix.lower() not in exts:
+                    ap.error("Cần đúng một tệp audio hoặc video bài giảng")
+                private_summary(source, args, sys.modules[__name__])
+            except (KeyboardInterrupt, EOFError, PermissionError):
+                raise SystemExit("Đã dừng lượt duyệt. Không gửi thêm. OFFLINE.") from None
+            except Exception:
+                raise SystemExit("Không hoàn tất. Kiểm tra tệp trong data/lectures, model, khóa và terminal. Không tự gửi lại.") from None
+            return
+        try:
+            source = source_file(args.audio[0])
+            if source.suffix.lower() not in exts:
+                raise ValueError()
+            choose_llm(args)
+        except (OSError, ValueError):
+            ap.error("Kiểm tra tệp ngoài dự án, terminal tương tác, --llm-model và ANTHROPIC_API_KEY")
+        import secrets
+        args.out = str(Path(__file__).resolve().parents[1] / "index" / "claude-public" / secrets.token_hex(12))
+        process(source, args)
+        return
     files: list[Path] = []
     for a in args.audio:
         p = Path(a)

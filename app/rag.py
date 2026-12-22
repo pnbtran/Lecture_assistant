@@ -18,6 +18,8 @@ và từ khoá — BM25), ghép kết quả, rồi Qwen trả lời CHỈ dựa 
 """
 from __future__ import annotations
 
+import offline
+
 import argparse
 import hashlib
 import json
@@ -58,48 +60,38 @@ def log(msg: str = "", end: str = "\n") -> None:
 # --------------------------------------------------------------------------- #
 
 def default_data_dir() -> Path:
-    out = os.environ.get("LECTURE_TOOL_OUT")
-    if out:
-        return Path(out).parent                      # D:\research_assistant\data
     return Path(__file__).resolve().parent.parent / "data"
 
 
 def default_index_dir(data: Path) -> Path:
-    return data.parent / "index"                     # D:\research_assistant\index
+    return data.parent / "index" / "lecture-v2"
 
 
 # --------------------------------------------------------------------------- #
 # Ollama
 # --------------------------------------------------------------------------- #
 
-def _host() -> str:
-    h = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-    return h if h.startswith("http") else "http://" + h
-
-
 def ollama_embed(texts: list[str], model: str = EMBED_MODEL, cpu: bool = False) -> list[list[float]]:
     """cpu=True: chạy bge-m3 trên CPU (vài câu hỏi thì nhanh) để Qwen vẫn nằm yên trên GPU giữa các bước."""
-    import requests
     body = {"model": model, "input": texts, "keep_alive": "10m"}
     if cpu:
         body["options"] = {"num_gpu": 0}
-    r = requests.post(f"{_host()}/api/embed", timeout=600, json=body)
+    r = offline.request("/api/embed", timeout=600, json=body)
     if r.status_code == 404:
-        raise RuntimeError(f"Ollama chưa có model '{model}'. Chạy: ollama pull {model}")
+        raise RuntimeError(f"Ollama chưa có model '{model}'. Cần model cục bộ đã xác minh.")
     r.raise_for_status()
     return r.json()["embeddings"]
 
 
 def ollama_generate(prompt: str, model: str = CHAT_MODEL, json_mode: bool = False,
                     temperature: float = 0.2, max_tokens: int = 1500) -> str:
-    import requests
     body = {"model": model, "prompt": prompt, "stream": False, "think": False,
             "options": {"num_ctx": NUM_CTX, "temperature": temperature, "num_predict": max_tokens}}
     if json_mode:
         body["format"] = "json"
-    r = requests.post(f"{_host()}/api/generate", timeout=900, json=body)
+    r = offline.request("/api/generate", timeout=900, json=body)
     if r.status_code == 404:
-        raise RuntimeError(f"Ollama chưa có model '{model}'. Chạy: ollama pull {model}")
+        raise RuntimeError(f"Ollama chưa có model '{model}'. Cần model cục bộ đã xác minh.")
     r.raise_for_status()
     return r.json()["response"]
 
@@ -157,9 +149,8 @@ def generate_guarded(prompt: str, max_tokens: int = 1200, **kw) -> str:
 
 
 def check_ollama() -> None:
-    import requests
     try:
-        requests.get(f"{_host()}/api/version", timeout=5).raise_for_status()
+        offline.request("/api/version", timeout=5).raise_for_status()
     except Exception:
         sys.exit("Không kết nối được Ollama. Mở start_assistant.bat (nó tự bật Ollama) rồi thử lại.")
 
@@ -173,6 +164,14 @@ def doc_date(name: str):
     today = date.today()
     explicit_year = True
     m = re.search(r"(20\d\d)[-._](\d{1,2})[-._](\d{1,2})", name)
+    m6 = None if m else re.match(r"(\d{2})(\d{2})(\d{2})(?=[_\-\s]|$)", name)
+    if m6 and 20 <= int(m6.group(1)) <= 39:          # v2.14: '261204_динамика' = YYMMDD (máy ghi âm)
+        try:
+            dt6 = date(2000 + int(m6.group(1)), int(m6.group(2)), int(m6.group(3)))
+            if (dt6 - today).days <= 1:
+                return dt6
+        except ValueError:
+            pass
     if m:
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
     else:
@@ -285,11 +284,57 @@ def _split_text(text: str, max_chars: int = 1200) -> list[str]:
     return out
 
 
-def chunks_from_pdf(path: Path) -> tuple[list[dict], int]:
+MAX_BYTES = 50 * 1024**2
+MAX_PAGES = 500
+MAX_CELLS = 250_000
+
+
+def checked_source(data, key):
+    relative = Path(key)
+    if relative.anchor or ".." in relative.parts or ":" in str(key):
+        raise ValueError("Đường dẫn ngoài phạm vi")
+    path = (data / relative).resolve()
+    path.relative_to(data.resolve())
+    return path
+
+
+def validate_document(path):
+    ext = path.suffix.lower()
+    if ext not in {".txt", ".md", ".csv", ".pdf", ".xlsx"}:
+        raise ValueError("Định dạng chưa duyệt")
+    if path.stat().st_size > MAX_BYTES:
+        raise ValueError("Tài liệu vượt 50 MiB")
+    with path.open("rb") as stream:
+        prefix = stream.read(1024)
+    if ext == ".pdf":
+        if not prefix.startswith(b"%PDF-"):
+            raise ValueError("Sai định dạng PDF")
+    elif ext == ".xlsx":
+        import zipfile
+        with zipfile.ZipFile(path) as archive:
+            files = archive.infolist()
+            if (len(files) > 10000 or sum(f.file_size for f in files) > 200 * 1024**2
+                    or "xl/workbook.xml" not in archive.namelist()
+                    or any(f.filename.lower().endswith(".bin") or "externallinks/" in f.filename.lower()
+                           for f in files)):
+                raise ValueError("Workbook không an toàn")
+    elif b"\x00" in prefix or prefix.startswith((b"PK\x03\x04", b"%PDF-")):
+        raise ValueError("Không phải tệp văn bản")
+
+
+def pdf_pages(path):
     from pypdf import PdfReader
+    validate_document(path)
     reader = PdfReader(str(path))
+    if reader.is_encrypted or len(reader.pages) > MAX_PAGES:
+        raise ValueError("PDF mã hóa hoặc vượt giới hạn")
+    return reader.pages
+
+
+def chunks_from_pdf(path: Path) -> tuple[list[dict], int]:
+    pages = pdf_pages(path)
     res, empty = [], 0
-    for i, page in enumerate(reader.pages, 1):
+    for i, page in enumerate(pages, 1):
         try:
             text = page.extract_text() or ""
         except Exception:
@@ -305,13 +350,23 @@ def chunks_from_pdf(path: Path) -> tuple[list[dict], int]:
 
 def chunks_from_table(path: Path) -> list[dict]:
     """Mỗi dòng của bảng -> 1 đoạn 'Tiêu đề cột: giá trị; ...' kèm tên sheet + số dòng."""
+    validate_document(path)
+    cells = 0
     rows: list[tuple[str, int, list]] = []
     if path.suffix.lower() in (".xlsx", ".xlsm"):
         import openpyxl
-        wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
-        for ws in wb.worksheets:
-            for r_i, row in enumerate(ws.iter_rows(values_only=True), 1):
-                rows.append((ws.title, r_i, list(row)))
+        wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True, keep_links=False)
+        try:
+            for ws in wb.worksheets:
+                if (ws.max_row or 0) * (ws.max_column or 0) > MAX_CELLS:
+                    raise ValueError("Bảng quá lớn")
+                for r_i, row in enumerate(ws.iter_rows(values_only=True), 1):
+                    cells += max(1, len(row))
+                    if cells > MAX_CELLS:
+                        raise ValueError("Bảng quá lớn")
+                    rows.append((ws.title, r_i, list(row)))
+        finally:
+            wb.close()
     else:
         import csv
         with open(path, encoding="utf-8-sig", newline="") as f:
@@ -322,6 +377,9 @@ def chunks_from_table(path: Path) -> list[dict]:
             except Exception:
                 dialect = csv.excel
             for r_i, row in enumerate(csv.reader(f, dialect), 1):
+                cells += max(1, len(row))
+                if cells > MAX_CELLS:
+                    raise ValueError("Bảng quá lớn")
                 rows.append(("csv", r_i, row))
     res, header, cur_sheet = [], None, None
     for sheet, r_i, row in rows:
@@ -342,6 +400,7 @@ def chunks_from_table(path: Path) -> list[dict]:
 
 
 def chunks_from_note(path: Path) -> list[dict]:
+    validate_document(path)
     text = path.read_text("utf-8", errors="replace")
     return [{"kind": "note", "doc": path.name, "part": i, "text": t}
             for i, t in enumerate(_split_text(text), 1)]
@@ -388,11 +447,27 @@ def discover(data: Path) -> list[tuple[Path, str]]:
                 continue
             if ext == ".pdf":
                 found.append((p, "pdf"))
-            elif ext in (".xlsx", ".xlsm", ".csv"):
+            elif ext in (".xlsx", ".csv"):
                 found.append((p, "table"))
             elif ext in (".md", ".txt"):
                 found.append((p, "note"))
     return found
+
+
+def parse_isolated(path: Path, kind: str):
+    """Bound parser lifetime. No document content or filename in command-line args."""
+    import subprocess
+    if kind == "note":
+        return chunks_from_note(path)
+    worker = Path(__file__).with_name("document_worker.py")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-X", "utf8", str(worker)],
+            input=json.dumps([str(path.absolute()), kind]).encode(),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120, check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("Không thể xử lý tài liệu trong giới hạn an toàn") from None
+    return json.loads(result.stdout)
 
 
 def make_chunks_for(path: Path, kind: str, data: Path | None = None, subject: str = "") -> tuple[list[dict], str]:
@@ -403,12 +478,12 @@ def make_chunks_for(path: Path, kind: str, data: Path | None = None, subject: st
     if kind == "summary":
         return chunks_from_summary(path), ""
     if kind == "pdf":
-        ch, empty = chunks_from_pdf(path)
+        ch, empty = parse_isolated(path, "pdf")
         warn = (f"{empty} trang không có chữ (có thể là bản scan, cần OCR)" if empty else "")
         return ch, warn
     if kind == "table":
-        return chunks_from_table(path), ""
-    return chunks_from_note(path), ""
+        return parse_isolated(path, "table"), ""
+    return parse_isolated(path, "note"), ""
 
 
 # --------------------------------------------------------------------------- #
@@ -416,8 +491,11 @@ def make_chunks_for(path: Path, kind: str, data: Path | None = None, subject: st
 # --------------------------------------------------------------------------- #
 
 def file_sig(p: Path) -> str:
-    st = p.stat()
-    return f"{st.st_size}-{int(st.st_mtime)}"
+    digest = hashlib.sha256()
+    with p.open("rb") as stream:
+        for block in iter(lambda: stream.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 INDEX_FILES = ("emb.npy", "chunks.jsonl", "manifest.json")
@@ -450,10 +528,12 @@ def load_index(idx: Path):
     if not (man_p.exists() and ch_p.exists() and emb_p.exists()):
         return None
     man = json.loads(man_p.read_text("utf-8"))
-    if man.get("version") != INDEX_VERSION:
+    if man.get("project") != "lecture" or man.get("version") != INDEX_VERSION:
         return None
     chunks = lt.read_jsonl(ch_p)
-    emb = np.load(emb_p)
+    if any(c.get("src") == "thesis" or c.get("thesis_data") for c in chunks):
+        raise PermissionError("Chỉ mục khác dự án")
+    emb = np.load(emb_p, allow_pickle=False)
     if len(chunks) != len(emb):
         return None
     return man, chunks, emb
@@ -463,6 +543,9 @@ def cmd_index(args) -> None:
     import numpy as np
     data, idx = Path(args.data), Path(args.index)
     idx.mkdir(parents=True, exist_ok=True)
+    previous = idx / "manifest.json"
+    if previous.exists() and json.loads(previous.read_text("utf-8")).get("project") != "lecture":
+        raise PermissionError("Không ghi đè chỉ mục cũ hoặc khác dự án")
     check_ollama()
     old = None if args.rebuild else load_index(idx)
     if old and old[0].get("embed_model") not in (None, EMBED_MODEL):
@@ -480,6 +563,9 @@ def cmd_index(args) -> None:
     chunks, embs, files, todo = [], [], {}, []
     for p, kind in found:
         key = str(p.relative_to(data))
+        checked_source(data, key)
+        if kind in {"note", "table", "pdf"} and p.stat().st_size > MAX_BYTES:
+            raise ValueError("Tài liệu vượt 50 MiB")
         sig = file_sig(p)
         if kind == "lecture":                    # sửa glossary của môn -> bài giảng của môn đó được làm lại
             gl = lt.load_glossary(data, subject_of(key))
@@ -506,6 +592,8 @@ def cmd_index(args) -> None:
             vecs += ollama_embed([passage_text(c) for c in batch])
             log(f"\r        embed {min(b + 16, len(new))}/{len(new)}", end="")
         log("")
+        if len(new) != len(vecs):
+            raise ValueError("Thiếu embedding, giữ nguyên chỉ mục")
         for c, v in zip(new, vecs):
             c["file"] = key
             c["id"] = hashlib.sha1(f"{key}|{c['text'][:200]}|{len(chunks)}".encode()).hexdigest()[:12]
@@ -525,7 +613,7 @@ def cmd_index(args) -> None:
         for c in chunks:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
     tmp_m.write_text(json.dumps(
-        {"version": INDEX_VERSION, "embed_model": EMBED_MODEL, "data": str(data), "files": files,
+        {"project": "lecture", "version": INDEX_VERSION, "embed_model": EMBED_MODEL, "data": str(data), "files": files,
          "built_at": time.strftime("%Y-%m-%d %H:%M:%S")}, ensure_ascii=False, indent=1), "utf-8")
     (idx / INDEX_COMMIT).write_text("1", "utf-8")       # cả 3 file tạm đã ghi xong -> được phép thay
     _finish_index_commit(idx)
@@ -713,97 +801,79 @@ def load_index_cached(idx: Path):
     return loaded
 
 
-def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
-           doc_filter: str | None = None, use_llm_rewrite: bool = True,
-           subject: str | None = None, timings: dict | None = None,
-           exclude_files: set[str] | None = None) -> tuple[list[dict], list[str]]:
+def prepare_query(question: str, use_llm_rewrite: bool = True, timings: dict | None = None):
+    """Dịch/mở rộng truy vấn + nhúng (gọi Ollama). Tách riêng để `eval.py ablate` so nhiều cấu hình trên CÙNG truy vấn."""
     import numpy as np
     timings = {} if timings is None else timings
-    loaded = load_index_cached(idx)
-    if not loaded:
-        sys.exit(f"Chưa có chỉ mục ở {idx}. Chạy trước: rag.py index")
-    man, chunks, E = loaded
     t = time.time()
     queries = expand_query(question, use_llm_rewrite)
     timings["rewrite"] = round(time.time() - t, 1)
-    allowed = np.ones(len(chunks), dtype=bool)
-    for i, c in enumerate(chunks):
-        if kinds and c["kind"] not in kinds:
-            allowed[i] = False
-        if doc_filter and doc_filter.lower() not in c["doc"].lower():
-            allowed[i] = False
-        if subject is not None and subject_of(c.get("file", "")).lower() != subject.lower():
-            allowed[i] = False
-        if exclude_files and c.get("file") in exclude_files:
-            allowed[i] = False
-    if not allowed.any():
-        return [], queries
-
-    rrf = np.zeros(len(chunks))
     t = time.time()
     qv = np.asarray(ollama_embed(queries, cpu=EMBED_QUERY_ON_CPU), dtype=np.float32)
     timings["embed"] = round(time.time() - t, 1)
     qv /= np.linalg.norm(qv, axis=1, keepdims=True) + 1e-9
+    return queries, qv
+
+
+def search_prepared(idx: Path, loaded, question: str, queries: list[str], qv, k: int = 8, filters=None,
+                    cfg=None, understanding: dict | None = None) -> list[dict]:
+    """Xếp hạng (thuần, không gọi model trừ reranker cục bộ nếu bật). cfg=None -> cấu hình đang chọn (mặc định baseline)."""
+    import numpy as np
+    import retrieval
+    cfg = cfg or retrieval.active_config()
+    filters = filters or retrieval.Filters()
+    man, chunks, E = loaded
+    if cfg.auto_filter and understanding:
+        sf = understanding.get("suggested_filters") or {}
+        from datetime import date as _d
+        if filters.subject is None and sf.get("subject"):
+            filters.subject = sf["subject"]
+        if not (filters.date_from or filters.date_to) and sf.get("date_from"):
+            filters.date_from, filters.date_to = _d.fromisoformat(sf["date_from"]), _d.fromisoformat(sf["date_to"])
+    allowed = retrieval.metadata_mask(chunks, filters, subject_of, doc_date)
+    if not allowed.any():
+        return []
     dense = E @ qv.T                                         # (n_chunks, n_queries)
     bm = get_bm25(idx, chunks)
-    rank_lists = [(dense[:, j], 1.0) for j in range(dense.shape[1])]
-    for qq in queries:
-        rank_lists.append((np.asarray(bm.scores(tokenize(qq))), 1.0))
+    bm_lists = [np.asarray(bm.scores(tokenize(qq))) for qq in queries]
     qp = query_pairs(queries)
-    if qp:                                  # khớp đúng cụm thuật ngữ: trọng số gấp đôi một danh sách thường
-        rank_lists.append((np.asarray(bm.phrase_scores(qp)), 2.0))
-    for sc, wt in rank_lists:
-        sc = np.where(allowed, sc, -np.inf)
-        order = np.argsort(-sc)[:60]
-        for r, i in enumerate(order):
-            if np.isfinite(sc[i]) and sc[i] > 0:
-                rrf[i] += wt / (60 + r)
-    rrf[~allowed] = 0
-    is_sum = np.array([c["kind"] == "summary" for c in chunks])
-    rrf[is_sum] *= 0.6                                    # ưu tiên lời giảng gốc hơn bản tóm tắt máy
-    best = [i for i in np.argsort(-rrf) if rrf[i] > 0]
-    # bản tóm tắt chỉ là 'bản đồ': tối đa 2 đoạn; mỗi đoạn tóm tắt kéo theo đoạn LỜI GIẢNG GỐC khớp nhất
-    # trong cùng khoảng thời gian, để trích dẫn được đúng phút thầy nói (không chỉ đầu phần tóm tắt)
-    sim = dense.max(axis=1)
-    picked, n_sum = [], 0
-    for i in best:
-        if i in picked:
-            continue
-        c = chunks[i]
-        if c["kind"] == "summary":
-            if n_sum >= 2:
-                continue
-            n_sum += 1
-            picked.append(i)
-            if c.get("start") is not None and c.get("end") is not None:
-                cand = [j for j, x in enumerate(chunks)
-                        if x["kind"] == "lecture" and x["doc"] == c["doc"] and allowed[j]
-                        and c["start"] - 1 <= x["start"] <= c["end"] + 1 and j not in picked]
-                if cand:
-                    picked.append(max(cand, key=lambda j: sim[j]))
-        else:
-            picked.append(i)
-        if len(picked) >= k:
-            break
-    out = []
-    for rank, i in enumerate(picked[:k + 1]):
-        c = dict(chunks[i])
-        c["score"] = float(rrf[i])
-        c["sim"] = float(sim[i])
-        c["subject"] = subject_of(c.get("file", ""))
-        # 3 đoạn bài giảng đứng đầu: nối thêm đoạn LIỀN SAU (ý của thầy hay bị cắt đôi giữa 2 đoạn)
-        if c["kind"] == "lecture" and rank < 4 and i + 1 < len(chunks):
-            nx = chunks[i + 1]
-            if nx["kind"] == "lecture" and nx["doc"] == c["doc"] and nx["start"] > c["start"] and (i + 1) not in picked:
-                extra = nx["text"]
-                tail = c["text"][-200:]
-                cut = extra.find(tail[-80:]) if len(tail) >= 80 else -1      # bỏ phần gối đầu trùng lặp
-                if cut >= 0:
-                    extra = extra[cut + 80:]
-                c["text"] = c["text"] + " " + extra.strip()
-                c["end"] = nx["end"]
-        out.append(c)
-    return out, queries
+    phrase = np.asarray(bm.phrase_scores(qp)) if qp else None   # khớp đúng cụm thuật ngữ
+    reranker = None
+    if cfg.rerank:
+        import rerank
+        reranker, why = rerank.load(cfg.rerank)
+        if reranker is None:
+            log(f"(reranker tắt: {why})")
+    return retrieval.rank(chunks, dense, bm_lists, phrase, allowed, k, cfg, subject_of, reranker=reranker,
+                          query=queries[1] if len(queries) > 1 else queries[0])
+
+
+def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
+           doc_filter: str | None = None, use_llm_rewrite: bool = True,
+           subject: str | None = None, timings: dict | None = None,
+           exclude_files: set[str] | None = None, thesis: bool = False,
+           date_from=None, date_to=None, cfg=None, info: dict | None = None) -> tuple[list[dict], list[str]]:
+    """Tìm k đoạn. Thuật toán mặc định = v2.12 (xem retrieval.py). date_from/date_to: datetime.date (v2.14).
+    info (tuỳ chọn) nhận thêm 'understanding' (ý định, thực thể) và 'retrieval' (tên cấu hình)."""
+    import query_understanding as qu
+    import retrieval
+    if thesis:
+        raise PermissionError("Chưa cấp quyền tìm liên dự án")
+    timings = {} if timings is None else timings
+    loaded = load_index_cached(idx)
+    if not loaded:
+        sys.exit(f"Chưa có chỉ mục ở {idx}. Chạy trước: rag.py index")
+    cfg = cfg or retrieval.active_config()
+    filters = retrieval.Filters(subject=subject, kinds=set(kinds) if kinds else None, doc=doc_filter,
+                                date_from=date_from, date_to=date_to, exclude_files=set(exclude_files or ()))
+    subjects = sorted({subject_of(c.get("file", "")) for c in loaded[1]} - {""})
+    understanding = qu.understand(question, subjects)
+    if info is not None:
+        info["understanding"], info["retrieval"] = understanding, cfg.name
+    if not retrieval.metadata_mask(loaded[1], filters, subject_of, doc_date).any():
+        return [], [question]
+    queries, qv = prepare_query(question, use_llm_rewrite, timings)
+    return search_prepared(idx, loaded, question, queries, qv, k, filters, cfg, understanding), queries
 
 
 # --------------------------------------------------------------------------- #
@@ -811,6 +881,8 @@ def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
 # --------------------------------------------------------------------------- #
 
 def cite_label(c: dict, with_date: bool = False) -> str:
+    if c.get("src") == "thesis":
+        return "Tài liệu luận văn: " + cite_label({**c, "src": None})
     k = c["kind"]
     if with_date:
         dt = doc_date(c["doc"]) if k in ("lecture", "summary", "board") else None   # tên PDF '3.7' không phải ngày
@@ -966,8 +1038,13 @@ def split_claims(ans: str) -> list[dict]:
     return out
 
 
+_VI_ONLY = re.compile(r"[ăâđêôơưĂÂĐÊÔƠƯàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]")
+
+
 def _qtoks(text: str) -> list[str]:
-    return [w.lower().replace("ё", "е") for w in re.findall(r"[А-Яа-яЁёA-Za-z]+|\d+", text)]
+    # v2.14: gồm cả chữ tiếng Việt có dấu (trước đây 'Thông' bị cắt thành 'Th','ng' -> câu trích tiếng Việt
+    # bị đổi nghĩa vẫn lọt qua). Tiếng Nga không đổi.
+    return [w.lower().replace("ё", "е") for w in re.findall(r"[А-Яа-яЁёA-Za-zÀ-ɏḀ-ỿ]+|\d+", text)]
 
 
 def quote_found(quote: str, texts: list[str]) -> bool:
@@ -977,16 +1054,39 @@ def quote_found(quote: str, texts: list[str]) -> bool:
     q = _qtoks(quote)
     if len(q) < 3:
         return False
+    vi_quote = bool(_VI_ONLY.search(quote))
     for t in texts:
         st = _qtoks(t)
         if not st:
             continue
         sset = set(st)
+        # từ (≥ 4 chữ) của câu trích mà nguồn KHÔNG có: tối đa 1 (lỗi nhận dạng); 2+ = câu đã bị sửa.
+        # 1 từ lệch chỉ được nhận nếu là lỗi chính tả, không phải từ trái nghĩa ('увеличивается' thay 'уменьшается')
+        missing = [w for w in q if w not in sset and len(w) >= 4]
+        if len(missing) > (1 if len(q) >= 8 else 0):
+            continue
+        if missing:
+            w = missing[0]
+            near = max((difflib.SequenceMatcher(None, w, x).ratio() for x in sset if abs(len(x) - len(w)) <= 3),
+                       default=0.0)
+            if near < 0.8 or any(w.startswith(a_) and any(x.startswith(b_) for x in sset)
+                                 for a0, b0 in _ANTONYMS for a_, b_ in ((a0, b0), (b0, a0))):
+                continue
         cov = sum(1 for w in q if w in sset) / len(q)
         run = difflib.SequenceMatcher(None, q, st, autojunk=False).find_longest_match(0, len(q), 0, len(st)).size
-        if (cov >= 0.75 and run >= min(4, len(q))) or (cov >= 0.9 and run >= 3):
+        if vi_quote:                     # v2.14: nguồn tiếng Việt do máy/người viết (không có lỗi nhận dạng):
+            if run >= max(3, math.ceil(0.9 * len(q))):     # từ tiếng Việt là âm tiết ngắn -> đòi gần nguyên văn
+                return True
+            continue
+        if (cov >= 0.8 and run >= min(5, len(q))) or (cov >= 0.95 and run >= 3):
             return True
     return False
+
+
+_ANTONYMS = [("increas", "decreas"), ("увелич", "уменьш"), ("больш", "меньш"), ("выш", "ниж"), ("upper", "lower"),
+             ("higher", "lower"), ("tensi", "compress"), ("растяж", "сжат"), ("шарнир", "защемл"), ("острый", "тупой"),
+             ("остр", "туп"), ("stable", "unstable"), ("устойчив", "неустойчив"), ("возраст", "убыва"),
+             ("положит", "отрицат"), ("maxim", "minim"), ("максим", "миним"), ("верн", "неверн")]
 
 
 def verify(claims: list[dict], hits: list[dict], model: str | None = None, question: str = "",
@@ -1045,6 +1145,12 @@ def verify_answer(res: dict, question: str, strict: bool = False, model: str | N
     t1 = time.time()
     fixed = res.get("raw_answer", res.get("answer", ""))
     claims = verify(split_claims(fixed), hits, model=model, question=question)
+    import verification                                # v2.14: 5 trạng thái; code chỉ HẠ bậc, không nâng
+    lookup = None
+    loaded = load_index_cached(Path(res["index_dir"])) if res.get("index_dir") else None
+    if loaded:
+        lookup = verification.make_lecture_lookup(loaded[1], quote_found)
+    res["status_counts"] = verification.annotate(claims, hits, lookup)
     res["claims"] = claims
     res["verify_seconds"] = round(time.time() - t1, 1)
     res.setdefault("timings", {})["verify"] = res["verify_seconds"]
@@ -1067,14 +1173,16 @@ def verify_answer(res: dict, question: str, strict: bool = False, model: str | N
 def answer(idx: Path, question: str, k: int = 8, lang: str = "vi", kinds: set[str] | None = None,
            doc_filter: str | None = None, show_context: bool = False, rewrite: bool = True,
            check: bool = True, strict: bool = False, second: bool = False, subject: str | None = None,
-           verify_model: str | None = None) -> dict:
+           verify_model: str | None = None, thesis: bool = False, date_from=None, date_to=None) -> dict:
     t0 = time.time()
     timings: dict = {}
+    info: dict = {}
     hits, queries = search(idx, question, k=k, kinds=kinds, doc_filter=doc_filter, use_llm_rewrite=rewrite,
-                           subject=subject, timings=timings)
+                           subject=subject, timings=timings, thesis=thesis, date_from=date_from, date_to=date_to,
+                           info=info)
     if not hits:
         return {"answer": "Không tìm thấy đoạn tài liệu nào phù hợp.", "sources": [], "hits": [], "queries": queries,
-                "timings": timings, "seconds": round(time.time() - t0, 1)}
+                "timings": timings, "seconds": round(time.time() - t0, 1), **info}
     lang_name = {"vi": "Vietnamese", "ru": "Russian"}[lang]
     from datetime import date
     prompt = ANSWER_PROMPT.format(lang=lang_name, sources=build_sources(hits), question=question,
@@ -1084,7 +1192,7 @@ def answer(idx: Path, question: str, k: int = 8, lang: str = "vi", kinds: set[st
     timings["answer"] = round(time.time() - t, 1)
     fixed, used, bad = check_citations(normalize_citations(vi_fixups(raw)), len(hits))
     res = {"answer": fixed, "raw_answer": fixed, "used": used, "bad": bad, "hits": hits, "queries": queries,
-           "timings": timings}
+           "timings": timings, "index_dir": str(idx), **info}
     if check:
         verify_answer(res, question, strict=strict, model=verify_model)
     if second:                                             # ý kiến thứ hai: model khác trả lời độc lập
@@ -1196,11 +1304,11 @@ ANSWER (Vietnamese):"""
 
 
 def read_doc_text(path: Path) -> str:
+    validate_document(path)
     ext = path.suffix.lower()
     if ext == ".pdf":
-        from pypdf import PdfReader
-        return "\n".join((pg.extract_text() or "") for pg in PdfReader(str(path)).pages)
-    if ext in (".xlsx", ".xlsm", ".csv"):
+        return "\n".join((pg.extract_text() or "") for pg in pdf_pages(path))
+    if ext in (".xlsx", ".csv"):
         return "\n".join(c["text"] for c in chunks_from_table(path))
     return path.read_text("utf-8", errors="replace")
 
@@ -1264,7 +1372,7 @@ def analyze_task(idx: Path, data: Path, name: str, subject: str | None = None, k
     key, docname = found
     if subject is None:
         subject = subject_of(key) or None
-    secs = task_sections(read_doc_text(data / key))
+    secs = task_sections(parse_isolated(checked_source(data, key), "text"))
     progress(f"«{docname}»: {len(secs)} bước" + (f", tìm trong môn {subject}" if subject else ""))
     from datetime import date
     kinds = None if include_docs else TASK_KINDS
@@ -1348,7 +1456,7 @@ def cmd_ask(args) -> None:
                  strict=args.strict, second=args.second, subject=args.mon, verify_model=args.verify_model)
     print_answer(res, args.verbose)
     if args.save:
-        log_path = Path(args.index) / "history.jsonl"
+        log_path = Path(args.index) / "lecture_history.jsonl"
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "question": args.question,
                                 "answer": res["answer"],
@@ -1414,7 +1522,7 @@ def main() -> None:
         p = sub.add_parser(name, help="hỏi một câu" if name == "ask" else "hỏi liên tục")
         if name == "ask":
             p.add_argument("question")
-            p.add_argument("--save", action="store_true", help="lưu câu hỏi + trả lời vào index\\history.jsonl")
+            p.add_argument("--save", action="store_true", help="lưu câu hỏi + trả lời vào index\\lecture_history.jsonl")
         p.add_argument("-k", type=int, default=8, help="số đoạn tài liệu đưa cho model (mặc định 8)")
         p.add_argument("--lang", choices=["vi", "ru"], default="vi")
         p.add_argument("--only", default=None, help="chỉ tìm trong loại: lecture,summary,pdf,table,note")

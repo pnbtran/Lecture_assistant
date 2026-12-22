@@ -1,5 +1,8 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+set "OLLAMA_NO_CLOUD=1"
+set "OLLAMA_HOST=127.0.0.1:11434"
+set "OLLAMA_ORIGINS="
 rem Doc danh sach file trong ngoac kep + mo rong tre: ky tu & | < > trong ten file khong bi chay thanh lenh
 set "RA_ARGS=%*"
 chcp 65001 >nul

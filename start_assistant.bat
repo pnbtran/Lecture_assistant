@@ -1,4 +1,8 @@
 @echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "OLLAMA_NO_CLOUD=1"
+set "OLLAMA_HOST=127.0.0.1:11434"
+set "OLLAMA_ORIGINS="
 chcp 65001 >nul
 if not defined RA_PYTHON set "RA_PYTHON=%~dp0..\runtime\python_env\Scripts\python.exe"
 rem Mot ban Ollama duy nhat: ..\Ollama (ung dung Ollama, tu cap nhat)

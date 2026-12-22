@@ -13,10 +13,12 @@ import re
 import sys
 import threading
 import time
-import traceback
+import secrets
+from http.cookies import SimpleCookie, CookieError
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import date
 from pathlib import Path
 
 for _st in (sys.stdout, sys.stderr):
@@ -26,8 +28,11 @@ for _st in (sys.stdout, sys.stderr):
         pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claude_web
 import boards  # noqa: E402
 import lecture_tool as lt  # noqa: E402
+import feedback
+import assignments  # v2.15: nhiệm vụ học tập
 import rag  # noqa: E402
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("RA_PORT", "8765"))
@@ -61,7 +66,8 @@ PENDING: dict[str, dict] = {}        # câu trả lời đang chờ kiểm tra c
 def audio_for(doc: str) -> Path | None:
     """doc = tên bài (stem) -> file audio trong data\\lectures (đọc meta.json nếu có)."""
     lo = DATA / "lecture_out"
-    meta = next(iter(lo.rglob(f"{doc}.meta.json")), None) if lo.is_dir() else None
+    want = os.path.normcase(f"{doc}.meta.json")    # so khớp tên chính xác, không dùng doc làm mẫu glob (ký tự lạ/NUL)
+    meta = next((p for p in lo.rglob("*.meta.json") if os.path.normcase(p.name) == want), None) if lo.is_dir() else None
     name = None
     if meta:
         try:
@@ -142,6 +148,7 @@ def safe_under(base: Path, rel: str) -> Path | None:
         return None
     try:
         root = base.resolve()
+        root.relative_to(DATA.resolve())
         p = root.joinpath(*parts)
         if os.path.commonpath([str(root), str(p)]) != str(root):
             return None
@@ -187,13 +194,9 @@ class _Tee:
         self.orig = orig
 
     def write(self, s):
-        try:
-            self.orig.write(s)
-        except Exception:
-            pass
         for part in s.replace("\r", "\n").split("\n"):
             if part.strip():
-                JOB["log"].append(part.rstrip())
+                JOB["log"][:] = ["Đang xử lý cục bộ…"]
                 del JOB["log"][:-200]
         return len(s)
 
@@ -221,10 +224,10 @@ def run_job(name: str, fn) -> bool:
                 fn()
             JOB["ok"] = True
         except SystemExit as e:
-            JOB["log"].append(f"Dừng: {e}")
+            JOB["log"].append("Đã dừng tác vụ")
             JOB["ok"] = False
         except Exception as e:
-            JOB["log"].append(f"Lỗi: {type(e).__name__}: {e}")
+            JOB["log"].append(f"Lỗi: {type(e).__name__}")
             JOB["ok"] = False
         finally:
             sys.stdout = old_out
@@ -256,11 +259,68 @@ def job_lectures(subject: str, lang: str):
     for i, p in enumerate(files, 1):
         print(f"##### Bài {i}/{len(files)}: {p.name}")
         try:
+            rag.checked_source(DATA, p.relative_to(DATA))
             lt.process(p, a)
         except Exception as e:
             print(f"[!] Lỗi với {p.name}: {type(e).__name__}: {e}")
     lt._MODEL_CACHE.clear()          # trả VRAM cho Ollama
+    if settings().get("assignments_auto", True):         # v2.15: quét yêu cầu của giảng viên (luật, vài giây)
+        try:
+            assignments.scan(DATA)
+        except Exception as e:
+            print(f"[!] Quét nhiệm vụ lỗi: {type(e).__name__}")
     job_index()
+
+
+SETTINGS_P = DATA / "settings.json"
+
+
+def settings() -> dict:
+    try:
+        return {"auto_process": True, **json.loads(SETTINGS_P.read_text("utf-8"))}
+    except Exception:
+        return {"auto_process": True}
+
+
+def save_settings(**kw) -> None:
+    s = {**settings(), **kw}
+    tmp = SETTINGS_P.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s, ensure_ascii=False, indent=1), "utf-8")
+    os.replace(tmp, SETTINGS_P)
+
+
+AUTO = {"last": "", "pending": 0}
+
+
+def auto_loop():
+    """Ghi âm mới thả vào data\\lectures -> tự phiên âm + tóm tắt + chỉ mục khi app rảnh (xem watch.py)."""
+    import watch
+    while True:
+        time.sleep(60)
+        try:
+            if not settings().get("auto_process") or JOB["running"]:
+                continue
+            new = watch.pending(DATA)
+            AUTO["pending"] = len(new)
+            if not new or not watch.take_lock(DATA):
+                continue
+
+            def work(new=new):
+                try:
+                    job_lectures("Строительная механика", "vi")
+                finally:
+                    watch.release_lock(DATA)
+            if run_job(f"Tự xử lý ghi âm mới: {', '.join(p.name for p in new)[:120]}", work):
+                AUTO["last"] = time.strftime("%H:%M")
+            else:
+                watch.release_lock(DATA)
+        except Exception as e:
+            print(f"(tự xử lý: {type(e).__name__}: {e})")
+
+
+def job_exam(subject: str):
+    import exam
+    exam.run(subject, 2, DATA, INDEX)
 
 
 def job_task(name: str, subject: str | None, check: bool):
@@ -280,7 +340,36 @@ def job_task(name: str, subject: str | None, check: bool):
 # HTTP
 # --------------------------------------------------------------------------- #
 
+CLAUDE_WEB = claude_web.WebReview()
+SESSION_SECONDS = 1800
+SESSION = secrets.token_urlsafe(32)
+BOOT = secrets.token_urlsafe(32)
+BOOT_LOCK = threading.Lock()
+BOOT_DEADLINE = time.monotonic() + 120
+EXPIRES = 0.0
+
+
 class H(BaseHTTPRequestHandler):
+    def _authorized(self):
+        try:
+            jar = SimpleCookie(self.headers.get("Cookie", ""))
+            token = jar["lecture_session"].value
+            return time.monotonic() < EXPIRES and secrets.compare_digest(token, SESSION)
+        except (KeyError, CookieError, TypeError):
+            return False
+
+    def _bootstrap(self, body):
+        global BOOT, EXPIRES
+        with BOOT_LOCK:
+            if not BOOT or time.monotonic() >= BOOT_DEADLINE or not secrets.compare_digest(body, BOOT.encode("ascii")):
+                return self._send(403, b"forbidden", "text/plain")
+            BOOT = None
+            EXPIRES = time.monotonic() + SESSION_SECONDS
+        self._send(204, b"", "text/plain", {
+            "Set-Cookie": f"lecture_session={SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}"
+        })
+
+
     server_version = "LectureAssistant/1"
 
     def log_message(self, fmt, *args):
@@ -311,6 +400,8 @@ class H(BaseHTTPRequestHandler):
 
     def _file(self, p: Path):
         """Gửi file, hỗ trợ Range để trình duyệt tua audio tới đúng phút."""
+        if p.suffix.lower() not in MEDIA_TYPES:
+            return self._send(404, b"not found", "text/plain")
         size = p.stat().st_size
         ctype = MEDIA_TYPES.get(p.suffix.lower(), "application/octet-stream")   # danh sách cố định
         rng = self.headers.get("Range")
@@ -337,6 +428,7 @@ class H(BaseHTTPRequestHandler):
         for k, v in SEC_HEADERS.items():
             self.send_header(k, v)
         self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         if code == 206:
@@ -365,6 +457,13 @@ class H(BaseHTTPRequestHandler):
             return self._send(403, b"forbidden", "text/plain")
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
+        if path == "/open":
+            return self._send(200, b"""<!doctype html><meta charset=utf-8><body>
+<script>const code=location.hash.slice(1);history.replaceState(null,"","/open");
+fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body:code})
+.then(r=>{if(r.ok)location.replace("/");else document.body.textContent="Phien het han. Mo lai ung dung."})</script>""", "text/html; charset=utf-8")
+        if not self._authorized():
+            return self._send(403, b"forbidden", "text/plain")
         if path in ("/", "/index.html"):
             return self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         if path == "/api/status":
@@ -383,6 +482,7 @@ class H(BaseHTTPRequestHandler):
                 "job": {k: JOB[k] for k in ("running", "name", "ok")} | {"log": JOB["log"][-25:]},
                 "data": str(DATA), "models": {"chat": rag.CHAT_MODEL, "verify": rag.VERIFY_MODEL},
                 "task_time": TASK.get("time"),
+                "auto": {"on": bool(settings().get("auto_process")), **AUTO},
             })
         if path.startswith("/media/lectures/"):
             p = safe_under(DATA / "lectures", path[len("/media/lectures/"):])
@@ -392,16 +492,29 @@ class H(BaseHTTPRequestHandler):
             return self._file(p) if p else self._send(404, b"not found", "text/plain")
         if path == "/api/task":
             return self._json(TASK or {})
+        if path.startswith("/api/assignments"):
+            return self._assign_get(path, urllib.parse.parse_qs(u.query))
         if path == "/api/history":
-            return self._json(list(reversed(read_tail_jsonl(INDEX / "history.jsonl", 50))))
+            return self._json(list(reversed(read_tail_jsonl(INDEX / "lecture_history.jsonl", 50))))
         self._send(404, b"not found", "text/plain")
 
     def do_POST(self):
         origin = self.headers.get("Origin")
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        if not self._host_ok() or not self._site_ok() or (origin is not None and origin not in ALLOWED_ORIGINS) \
+        if not self._host_ok() or not self._site_ok() or origin != "http://" + self.headers.get("Host", "") \
                 or ctype != "application/json":
-            return self._send(403, b"forbidden", "text/plain")
+            self.close_connection = True
+            self._send(403, b"forbidden", "text/plain")
+            # Windows may reset a socket closed with unread POST bytes.
+            # Discard only a bounded body after refusing, never parse it.
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if 0 < n <= MAX_BODY and getattr(self, "connection", None) is not None:
+                    self.connection.settimeout(0.25)
+                    self.rfile.read1(n)
+            except (ValueError, OSError):
+                pass
+            return
         u = urllib.parse.urlparse(self.path)
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -410,11 +523,35 @@ class H(BaseHTTPRequestHandler):
         if n < 0 or n > MAX_BODY:
             return self._send(413, b"too large", "text/plain")
         try:
-            body = json.loads(self.rfile.read(n) or b"{}")
-        except Exception:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
+            raw = self.rfile.read(n)
+            if u.path == "/session":
+                return self._bootstrap(raw)
+            if not self._authorized():
+                return self._send(403, b"forbidden", "text/plain")
+            body = json.loads(raw)
+        except ValueError:
+            return self._json({"error": "JSON không hợp lệ"}, 400)
+        if not isinstance(body, dict) or body.get("thesis"):
+            return self._json({"error": "Yêu cầu bị từ chối"}, 403)
+        if u.path.startswith("/api/claude/"):
+            result, status = CLAUDE_WEB.handle(
+                u.path[len("/api/claude/"):], body, session=SESSION, expires=EXPIRES,
+                data=DATA, extensions=AUDIO_EXT | {".mkv", ".mov"}, model_lock=LLM_LOCK)
+            return self._json(result, status)
+        if u.path.startswith("/api/assignments/"):
+            return self._assign_post(u.path[len("/api/assignments/"):], body)
+        if u.path == "/api/feedback":
+            fb, error = feedback.validate(body)
+            if error:
+                return self._json({"error":error},400)
+            try:
+                ctx = feedback.find_history(read_tail_jsonl(INDEX / "lecture_history.jsonl", 500), fb["answer_id"])
+                if not ctx:
+                    return self._json({"error":"Chỉ nhận phản hồi cho câu đã lưu."},404)
+                feedback.record(DATA, fb, ctx)
+            except OSError:
+                return self._json({"error":"Không lưu được phản hồi."},500)
+            return self._json({"found_in_history": True})
         if u.path == "/api/ask":
             return self._ask(body)
         if u.path == "/api/check":
@@ -430,6 +567,18 @@ class H(BaseHTTPRequestHandler):
             subj = None if subj in (None, "", "__all__", "(chung)") else str(subj)
             ok = run_job(f"Phân tích đề: {name}", lambda: job_task(name, subj, bool(body.get("check"))))
             return self._json({"started": ok, "busy": not ok})
+        if u.path == "/api/exam":
+            subj = str(body.get("subject") or "")
+            known = {rag.subject_of(c.get("file", "")) for c in (rag.load_index_cached(INDEX) or (None, []))[1]
+                     if c.get("kind") == "lecture"} - {""}
+            if subj not in known:                         # chỉ nhận tên môn có thật trong chỉ mục
+                return self._json({"error": "Chọn một môn (ô “Môn”) có bài giảng đã xử lý trước."}, 400)
+            ok = run_job(f"Tạo bộ ôn thi: {subj} (~15 s / 10 phút bài giảng, làm tiếp được)", lambda: job_exam(subj))
+            return self._json({"started": ok, "busy": not ok})
+        if u.path == "/api/settings":
+            if "auto_process" in body:
+                save_settings(auto_process=bool(body.get("auto_process")))
+            return self._json(settings())
         if u.path == "/api/process":
             subject = str(body.get("subject") or "Строительная механика")
             lang = "ru" if body.get("lang") == "ru" else "vi"
@@ -447,32 +596,45 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": f"Đang bận: {JOB['name']}. Đợi xong rồi hỏi lại."}, 409)
         if not rag.load_index_cached(INDEX):
             return self._json({"error": "Chưa có chỉ mục. Bấm “Cập nhật chỉ mục” trước."}, 409)
+        doc = body.get("doc")
+        if doc is not None and not (isinstance(doc, str) and len(doc) <= 500):
+            return self._json({"error": "Bộ lọc bài giảng không hợp lệ."}, 400)
         only = body.get("only")
         kinds = {str(x) for x in only} if isinstance(only, list) and only else None
         try:
             k = min(max(int(body.get("k") or 8), 1), 20)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):     # k = inf/NaN không làm rơi kết nối
             k = 8
         subj = body.get("subject")
         subj = None if subj in (None, "__all__") else ("" if subj == "(chung)" else str(subj))
         check = not body.get("no_check")
+        try:                                                     # v2.14: lọc theo ngày bài giảng (YYYY-MM-DD)
+            dfrom, dto = (date.fromisoformat(str(body[x])[:10]) if body.get(x) else None for x in ("date_from", "date_to"))
+        except ValueError:
+            return self._json({"error": "Ngày lọc không hợp lệ."}, 400)
+        if dfrom and dto and dfrom > dto:
+            return self._json({"error": "Ngày bắt đầu sau ngày kết thúc."}, 400)
+        if kinds and not kinds <= {"lecture", "summary", "board", "pdf", "table", "note"}:
+            return self._json({"error": "Loại nguồn không hợp lệ."}, 400)
         try:
             with LLM_LOCK:          # trả lời trước; kiểm tra chéo chạy ở yêu cầu thứ hai (/api/check)
                 res = rag.answer(INDEX, q, k=k, lang="ru" if body.get("lang") == "ru" else "vi",
-                                 kinds=kinds, doc_filter=(body.get("doc") or None), check=False,
-                                 second=bool(body.get("second")), subject=subj)
+                                 kinds=kinds, doc_filter=(doc or None), check=False,
+                                 second=bool(body.get("second")), subject=subj, thesis=False,
+                                 date_from=dfrom, date_to=dto)
         except SystemExit as e:
-            return self._json({"error": str(e)}, 500)
+            return self._json({"error": "Không xử lý được yêu cầu"}, 500)
         except Exception as e:
             return self._json({"error": self._err(e)}, 500)
         out = self._payload(res)
+        out.update(answer_id=feedback.new_answer_id(), subject=subj, saved=body.get("save") is True)
         if check and res.get("hits"):
-            cid = f"{time.time():.6f}"
+            cid = secrets.token_urlsafe(18)
             PENDING.clear()                          # chỉ giữ câu hỏi mới nhất
-            PENDING[cid] = {"res": res, "question": q, "strict": bool(body.get("strict")),
-                            "save": body.get("save", True)}
+            PENDING[cid] = {"answer_id":out["answer_id"], "subject":subj, "res": res, "question": q, "strict": bool(body.get("strict")),
+                            "save": body.get("save") is True}
             out["check_id"] = cid
-        elif body.get("save", True):
+        elif body.get("save") is True:
             self._save(q, out)
         self._json(out)
 
@@ -487,17 +649,89 @@ class H(BaseHTTPRequestHandler):
             return self._json({"error": self._err(e)}, 500)
         res["seconds"] = round((res.get("seconds") or 0) + (res.get("verify_seconds") or 0), 1)
         out = self._payload(res)
+        out.update(answer_id=item["answer_id"], subject=item["subject"], saved=item["save"])
         if item["save"]:
             self._save(item["question"], out)
         self._json(out)
 
+    # ---- v2.15: Nhiệm vụ học tập ----
+    def _assign_get(self, path: str, qs: dict):
+        one = lambda k: (qs.get(k) or [None])[0]                                   # noqa: E731
+        if path == "/api/assignments":
+            subj = one("subject")
+            subj = None if subj in (None, "", "__all__") else ("" if subj == "(chung)" else subj)
+            rows = assignments.list_tasks(DATA, subj, one("status"), one("completion"), one("due"))
+            for r in rows:
+                a = audio_for(r["lecture_id"]) if r.get("lecture_id") else None
+                if a and r.get("ts_start") is not None:
+                    r["audio"] = "/media/lectures/" + urllib.parse.quote(
+                        str(a.relative_to(DATA / "lectures")).replace("\\", "/"))
+                r.pop("context_ru", None) if not one("context") else None
+            import lecture_dates
+            conf = [d for d in lecture_dates.table(DATA) if d["status"] != "ok"]
+            reviewed = []
+            if assignments.db_path(DATA).exists():
+                con = assignments.connect(DATA)
+                try:
+                    reviewed = [r[0] for r in con.execute("SELECT lecture_id FROM reviewed_lectures")]
+                finally:
+                    con.close()
+            return self._json({"tasks": rows, "reviewed": reviewed, "date_issues": conf})
+        if path == "/api/assignments/history":
+            tid = one("id") or ""
+            if not re.fullmatch(r"[0-9a-f]{12}", tid):
+                return self._json({"error": "Mã không hợp lệ."}, 400)
+            return self._json(assignments.history(DATA, tid))
+        if path in ("/api/assignments/export.md", "/api/assignments/export.ics"):
+            rows = assignments.list_tasks(DATA)
+            stamp = time.strftime("%Y%m%d-%H%M")
+            if path.endswith(".md"):
+                body, ctype, ext = assignments.export_md(rows).encode("utf-8"), "text/markdown; charset=utf-8", "md"
+            else:
+                body = assignments.export_ics(rows, one("pending") == "1").encode("utf-8")
+                ctype, ext = "text/calendar; charset=utf-8", "ics"
+            return self._send(200, body, ctype, {"Content-Disposition": f'attachment; filename="nhiem_vu-{stamp}.{ext}"'})
+        return self._send(404, b"not found", "text/plain")
+
+    def _assign_post(self, action: str, body: dict):
+        try:
+            if action == "scan":
+                ok = run_job("Quét nhiệm vụ học tập", lambda: assignments.scan(DATA))
+                return self._json({"started": ok, "busy": not ok})
+            if JOB["running"]:
+                return self._json({"error": f"Đang bận: {JOB['name']}."}, 409)
+            if action == "update":
+                tid = str(body.get("id") or "")
+                if not re.fullmatch(r"[0-9a-f]{12}", tid):
+                    return self._json({"error": "Mã không hợp lệ."}, 400)
+                fields = body.get("fields") if isinstance(body.get("fields"), dict) else None
+                row = assignments.update(DATA, tid, str(body.get("action") or ""), fields)
+                return self._json({"ok": True, "task": row})
+            if action == "add":
+                lid = str(body.get("lecture_id") or "")[:200]
+                ts = body.get("ts_start")
+                ts = float(ts) if isinstance(ts, (int, float)) and 0 <= ts < 86400 else None
+                if body.get("deadline_date") is not None and not isinstance(body.get("deadline_date"), str):
+                    return self._json({"error": "Hạn không hợp lệ."}, 400)
+                tid = assignments.add_manual(DATA, str(body.get("subject") or "")[:100], lid,
+                                             str(body.get("title") or ""), str(body.get("description_vi") or ""),
+                                             str(body.get("quote_ru") or ""), ts, body.get("deadline_date") or None)
+                return self._json({"ok": True, "id": tid})
+            if action == "reviewed":
+                lid = str(body.get("lecture_id") or "")[:200]
+                if not lid:
+                    return self._json({"error": "Thiếu bài giảng."}, 400)
+                assignments.mark_reviewed(DATA, lid, bool(body.get("reviewed", True)))
+                return self._json({"ok": True})
+        except (ValueError, KeyError) as e:
+            return self._json({"error": str(e.args[0]) if e.args else "Dữ liệu không hợp lệ."}, 400)
+        except Exception as e:
+            return self._json({"error": self._err(e)}, 500)
+        return self._send(404, b"not found", "text/plain")
+
     @staticmethod
     def _err(e: Exception) -> str:
-        traceback.print_exc()
-        msg = str(e)
-        if "Connection" in type(e).__name__ or "connect" in msg.lower():
-            msg = "Không kết nối được Ollama. Đóng cửa sổ đen rồi mở lại start_assistant.bat."
-        return f"{type(e).__name__}: {msg}"
+        return f"{type(e).__name__}: Không xử lý được yêu cầu cục bộ."
 
     @staticmethod
     def _payload(res: dict) -> dict:
@@ -505,7 +739,9 @@ class H(BaseHTTPRequestHandler):
         return {
             "answer": res.get("answer", ""), "used": res.get("used", []), "bad": sorted(set(res.get("bad", []))),
             "claims": [{"text": c["text"], "verdict": c["verdict"], "note": c.get("note", ""),
-                        "quote": c.get("quote", "")} for c in res.get("claims", [])],
+                        "quote": c.get("quote", ""), "status": c.get("status"),
+                        "status_reason": c.get("status_reason", "")} for c in res.get("claims", [])],
+            "status_counts": res.get("status_counts"),
             "sources": [source_payload(c, i) for i, c in enumerate(hits, 1)],
             "second": res.get("second"), "seconds": res.get("seconds"), "queries": res.get("queries"),
             "timings": res.get("timings", {}),
@@ -513,8 +749,8 @@ class H(BaseHTTPRequestHandler):
 
     @staticmethod
     def _save(q: str, out: dict) -> None:
-        with open(INDEX / "history.jsonl", "a", encoding="utf-8") as f:
-            f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "question": q,
+        with open(INDEX / "lecture_history.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"id":out["answer_id"], "subject":out["subject"], "time": time.strftime("%Y-%m-%d %H:%M:%S"), "question": q,
                                 "answer": out["answer"],
                                 "sources": [s["label"] for s in out["sources"] if s["n"] in out["used"]],
                                 "checks": out["claims"], "timings": out.get("timings", {})},
@@ -527,7 +763,7 @@ class H(BaseHTTPRequestHandler):
 
 PAGE = r"""<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Trợ lý bài giảng</title>
+<title>Trợ lý bài giảng · 2.13.0-rc.1</title>
 <style>
 :root{--bg:#f7f6f3;--card:#fff;--text:#1f1e1c;--muted:#6b6963;--line:#e4e1da;--accent:#2f5fb3;--accent-bg:#e8eefa;
 --ok:#2e6b1f;--ok-bg:#eaf3de;--warn:#8a5a00;--warn-bg:#fdf1d8;--bad:#9b2c2c;--bad-bg:#fbe9e9;--radius:10px}
@@ -573,30 +809,89 @@ button.primary:hover{opacity:.9}button:disabled{opacity:.5;cursor:default}
 .quote{color:var(--muted);font-size:12.5px;margin:2px 0 6px 0;padding-left:10px;border-left:2px solid var(--line)}
 details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top:8px}
 .s-unverified{background:var(--warn-bg);border-bottom:2px dotted var(--warn)}
+
+#clDialog{width:min(740px,95vw);max-height:92dvh;overflow:auto;background:var(--card);color:var(--text);padding:clamp(15px,3vw,26px);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 60px #0003}
+#clDialog::backdrop{background:#14203277}
+#clDialog [hidden]{display:none!important}
+#clDialog h2{font-size:20px;margin:0}
+#clDialog p{margin:10px 0}
+#clDialog .row{margin-top:12px}
+#clDialog .field{display:block;font-weight:600;margin:14px 0}
+#clDialog .field>*{display:block;width:100%;margin-top:5px;font-weight:400}
+#clDialog pre{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;max-height:32dvh;overflow:auto;padding:14px;border:1px solid var(--line);border-radius:10px;font:14px/1.6 ui-monospace,monospace}
+#clDialog #clResult{font:inherit;max-height:50dvh}
+#clDialog .warning{padding:10px 12px;background:var(--warn-bg);color:var(--warn);border-radius:8px;font-size:14px}
+#clDialog input[type=text]{min-width:0;max-width:100%}
+#clDialog code{font-weight:bold;letter-spacing:.12em;user-select:all}
+#clState{margin-left:auto;font-size:13px;color:var(--accent);font-weight:600}
+#clStatus,#clRun,#clInfo{overflow-wrap:anywhere}
+#clStatus{color:var(--muted)}
+#clStatus.bad{color:var(--bad)}
+#clDialog .footer{padding-top:12px;border-top:1px solid var(--line);justify-content:space-between}
+#clOpen{color:var(--accent);border-color:var(--accent)}
+.tabs{display:flex;gap:6px;margin:4px 0 14px}.tabs button.on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
+.task{border-top:1px solid var(--line);padding:10px 0}.task:first-child{border-top:0}.task h3{font-size:15px;margin:0 0 4px}
+.task .meta{font-size:13px;color:var(--muted)}.task .ru{font-size:14px;margin-top:6px;padding:6px 10px;background:var(--bg);border-radius:8px}
+.task .acts{margin-top:6px}.task .acts button{font-size:13px;padding:3px 10px;margin:2px 4px 2px 0}
+.task.done h3{text-decoration:line-through;color:var(--muted)}.task.rejected{opacity:.55}
+.task .edit input,.task .edit select,.task .edit textarea{margin:3px 0;font-size:14px}
 </style></head><body>
 <div class="wrap">
 <main>
   <h1>Trợ lý bài giảng</h1>
   <p class="sub">Hỏi bằng tiếng Việt hoặc tiếng Nga. Câu trả lời chỉ dựa trên bài giảng, ảnh chụp bảng và tài liệu môn học của bạn — bấm vào số [n] để xem nguồn, bấm “Nghe” để phát đúng đoạn thầy nói.</p>
   <div class="player" id="player"><div class="now" id="now"></div><audio id="audio" controls preload="none"></audio></div>
+  <div class="tabs" role="tablist"><button id="tabAsk" class="on" role="tab">Hỏi đáp</button><button id="tabTasks" role="tab">Nhiệm vụ học tập</button></div>
+  <section id="paneTasks" hidden>
+    <div class="card">
+      <div class="opts" style="margin-top:0">
+        <label>Môn <select id="tSubj"><option value="__all__">tất cả các môn</option></select></label>
+        <label>Trạng thái <select id="tStatus"><option value="">tất cả</option><option value="pending">chưa xác nhận</option><option value="confirmed">đã xác nhận</option><option value="edited">đã sửa</option><option value="rejected">đã từ chối</option></select></label>
+        <label>Hạn <select id="tDue"><option value="">tất cả</option><option value="week">7 ngày tới</option><option value="overdue">quá hạn (chưa xong)</option><option value="none">chưa có hạn cụ thể</option></select></label>
+        <label>Tiến độ <select id="tComp"><option value="">tất cả</option><option value="open">chưa xong</option><option value="done">đã xong</option></select></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="tScan">Quét lại bài giảng</button>
+        <a href="/api/assignments/export.md" download><button type="button">Xuất Markdown</button></a>
+        <a href="/api/assignments/export.ics" download title="Chỉ nhiệm vụ đã xác nhận có hạn cụ thể. Tệp nằm trên máy bạn — không tự thêm vào lịch nào."><button type="button">Xuất lịch (.ics)</button></a>
+        <button id="tAddOpen">Thêm nhiệm vụ bị sót</button>
+      </div>
+      <div id="tAdd" hidden style="margin-top:8px">
+        <input id="tAddTitle" placeholder="Tiêu đề (bắt buộc)"> <input id="tAddLec" placeholder="Bài giảng (tên file)">
+        <input id="tAddDue" type="date" title="Hạn (nếu biết)"> <textarea id="tAddDesc" placeholder="Mô tả / câu gốc"></textarea>
+        <button id="tAddSave">Lưu</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">Phát hiện bằng luật từ bản phiên âm. Mọi mục là <b>gợi ý</b> cho tới khi bạn xác nhận; hạn chỉ được quy đổi từ ngày bài giảng. Không gửi email, không tạo lịch bên ngoài, không tự đánh dấu hoàn thành.</p>
+      <div class="err" id="tErr"></div>
+      <div id="tDates"></div>
+    </div>
+    <div class="card"><div id="tList" class="muted">Đang tải…</div></div>
+  </section>
+  <section id="paneAsk">
   <div class="card">
     <textarea id="q" placeholder="Điều kiện biên tự nhiên là gì?"></textarea>
     <div class="row" style="margin-top:10px">
       <button class="primary" id="ask">Hỏi</button>
+      <button id="clOpen" aria-haspopup="dialog">Tóm tắt bằng Claude</button>
       <button id="btnTask" title="Chọn file đề ở ô “Chỉ tìm trong”, rồi bấm: mỗi bước của đề -> thầy dạy ở buổi nào, dạy thế nào">Phân tích đề</button>
       <span id="busy" class="muted"></span>
     </div>
     <div class="opts">
       <label>Môn <select id="subj"><option value="__all__">tất cả các môn</option></select></label>
       <label>Chỉ tìm trong <select id="doc"><option value="">tất cả tài liệu</option></select></label>
+      <label>Từ ngày <input type="date" id="dfrom"></label>
+      <label>đến <input type="date" id="dto"></label>
+      <label>Loại nguồn <select id="kind"><option value="">tất cả</option><option value="lecture">lời giảng</option><option value="summary">tóm tắt máy</option><option value="pdf">PDF</option><option value="table">bảng tính</option><option value="board">ảnh bảng</option><option value="note">ghi chú</option></select></label>
       <label>Trả lời bằng <select id="lang"><option value="vi">tiếng Việt</option><option value="ru">tiếng Nga</option></select></label>
       <label><input type="checkbox" id="check" checked> kiểm tra chéo</label>
       <label><input type="checkbox" id="strict"> bỏ câu không có nguồn</label>
       <label><input type="checkbox" id="second"> ý kiến thứ hai</label>
+      <label><input type="checkbox" id="save"> Lưu câu hỏi và trả lời trên máy</label>
     </div>
     <div class="err" id="err"></div>
   </div>
   <div id="result"></div>
+  </section>
 </main>
 <aside>
   <div class="card">
@@ -606,6 +901,8 @@ details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top
     <div class="row" style="margin-top:12px">
       <button id="btnIndex">Cập nhật chỉ mục</button>
       <button id="btnProc">Xử lý bài giảng mới</button>
+      <button id="btnExam" title="Câu hỏi + đáp án + phút thầy nói cho môn đang chọn -> data\\exam\\&lt;môn&gt;_on_thi.html (mở được trên điện thoại)">Tạo bộ ôn thi</button>
+      <label title="Thả file ghi âm vào data\\lectures\\<môn>; chép xong ~2 phút app tự phiên âm, tóm tắt, cập nhật chỉ mục"><input type="checkbox" id="auto"> tự xử lý ghi âm mới</label>
     </div>
     <div class="muted" style="margin-top:6px">Mỗi môn một thư mục con: <code>data\lectures\&lt;môn&gt;</code>, <code>data\papers\&lt;môn&gt;</code>, <code>data\notes\&lt;môn&gt;</code>. Ảnh bảng: <code>data\boards\&lt;môn&gt;\&lt;tên bài&gt;</code>. Sửa thuật ngữ: <code>data\glossary\&lt;môn&gt;.txt</code>.</div>
     <div class="log" id="log" style="display:none"></div>
@@ -613,6 +910,29 @@ details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top
   <div class="card"><h2>Câu hỏi gần đây</h2><div class="hist" id="hist"><span class="muted">Chưa có.</span></div></div>
 </aside>
 </div>
+<dialog id="clDialog" aria-labelledby="clTitle">
+  <div class="row" style="margin-top:0"><h2 id="clTitle">Tóm tắt bằng Claude</h2><span id="clState">OFFLINE</span></div>
+  <p id="clStatus" role="status"></p>
+  <section id="clSetup" hidden>
+    <label class="field">Bài giảng trên máy<select id="clFile"></select></label>
+    <label class="field">ID model Claude<input type="text" id="clModel" autocomplete="off" spellcheck="false" placeholder="Nhập ID model, không nhập khóa API" maxlength="101"></label>
+    <label class="field">Ngôn ngữ tóm tắt<select id="clLang"><option value="vi">Tiếng Việt</option><option value="ru">Tiếng Nga</option></select></label>
+    <p class="muted">Whisper phiên âm trên máy. Bạn duyệt riêng từng đoạn và phần tổng hợp trước khi gửi. Không gửi tệp ghi âm.</p>
+  </section>
+  <section id="clReview" hidden>
+    <div id="clInfo"></div>
+    <p class="warning">Văn bản riêng tư sẽ rời máy để Anthropic tóm tắt và có thể phát sinh phí. Kiểm tra toàn bộ JSON trước khi gửi.</p>
+    <strong>Nội dung chính xác của lần gửi này</strong>
+    <pre id="clBody" tabindex="0" aria-label="Nội dung gửi Claude" translate="no"></pre>
+    <div class="row"><input id="clPhrase" type="text" style="flex:1" autocomplete="off" spellcheck="false" aria-label="Cụm từ cần che" placeholder="Cụm từ cần che"><button id="clHide">Che và xem lại</button></div>
+    <p class="muted">Chỉ che trong lần gửi này. Bản gốc trên máy không đổi.</p>
+    <label><input id="clConsent" type="checkbox" autocomplete="off"> Tôi có quyền chia sẻ và đã đọc toàn bộ yêu cầu trên.</label>
+    <div class="row"><label for="clCode">Nhập mã <code id="clChallenge"></code></label><input id="clCode" inputmode="numeric" type="text" size="7" maxlength="6" autocomplete="off"><span id="clHint" class="muted"></span></div>
+  </section>
+  <pre id="clResult" hidden tabindex="0" translate="no"></pre>
+  <p id="clRun" class="muted"></p>
+  <div class="row footer"><button id="clClose">Đóng</button><button id="clStart" class="primary" hidden>Phiên âm và xem trước</button><button id="clSend" class="primary" hidden disabled>Gửi một lần cho Claude</button></div>
+</dialog>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -621,6 +941,8 @@ const KIND={lecture:"bài giảng",summary:"tóm tắt máy",board:"ảnh bảng
 const VERD={supported:["t-ok","có nguồn xác nhận"],partial:["t-warn","đúng một phần"],unsupported:["t-bad","nguồn không nói điều này"],
  no_citation:["t-bad","không trích nguồn"],off_topic:["t-bad","đúng nguồn nhưng lạc đề"],not_found:["t-ok","báo không tìm thấy"],unchecked:["t-warn","chưa kiểm được"],
  unverified:["t-warn","không dẫn được câu gốc"],conclusion:["t-ok","câu kết luận"]};
+const STAT={SUPPORTED:["t-ok","có nguồn gốc xác nhận"],PARTIALLY_SUPPORTED:["t-warn","đúng một phần"],INFERRED:["t-warn","suy luận / chỉ có tóm tắt máy"],
+ CONTRADICTED:["t-bad","nguồn nói ngược lại"],NOT_FOUND:["t-bad","không có trong nguồn"]};
 let lastTask=null;
 function renderTask(t){
   if(!t||!t.sections)return;
@@ -673,10 +995,13 @@ function render(r,pending){
   if(usedSubj.length>1&&$("subj").value==="__all__")
     s+=`<div class="check" style="background:var(--warn-bg)">⚠ Câu trả lời lấy nguồn từ <b>${usedSubj.length} môn</b> (${usedSubj.map(esc).join(", ")}). Nếu câu hỏi thuộc một môn, chọn ô <b>Môn</b> rồi hỏi lại để không bị lẫn khái niệm.</div>`;
   if(r.claims&&r.claims.length){
-    const ok=r.claims.filter(c=>c.verdict==="supported").length;
-    s+=`<div class="check"><b>Kiểm tra chéo:</b> ${ok}/${r.claims.length} câu được nguồn xác nhận`;
-    for(const c of r.claims){if(["supported","not_found","conclusion"].includes(c.verdict))continue;const v=VERD[c.verdict]||["t-warn",c.verdict];
-      s+=`<div class="item"><span class="tag ${v[0]}">${v[1]}</span>${esc(c.text.replace(/\s*\[\d+\]/g,"").slice(0,140))}${c.note?` <span class="muted">— ${esc(c.note)}</span>`:""}</div>`}
+    const hasSt=r.claims.some(c=>c.status);
+    const ok=r.claims.filter(c=>hasSt?c.status==="SUPPORTED":c.verdict==="supported").length;
+    s+=`<div class="check"><b>Kiểm tra chéo:</b> ${ok}/${r.claims.length} câu được nguồn ${hasSt?"gốc ":""}xác nhận`;
+    if(r.status_counts)s+=`<div class="muted">${Object.entries(r.status_counts).filter(([k,v])=>v).map(([k,v])=>`${(STAT[k]||["",k])[1]}: ${v}`).join(" · ")}</div>`;
+    for(const c of r.claims){if(c.status==="SUPPORTED"||(!c.status&&["supported","not_found","conclusion"].includes(c.verdict))||(c.status===null&&["not_found","conclusion","task"].includes(c.verdict)))continue;
+      const v=c.status?STAT[c.status]:(VERD[c.verdict]||["t-warn",c.verdict]);const why=c.status_reason||c.note;
+      s+=`<div class="item"><span class="tag ${v[0]}">${v[1]}</span>${esc(c.text.replace(/\s*\[\d+\]/g,"").slice(0,140))}${why?` <span class="muted">— ${esc(why)}</span>`:""}</div>`}
     const q=r.claims.filter(c=>c.quote);
     if(q.length){s+=`<details class="all"><summary>Xem câu gốc trong nguồn cho từng câu (${q.length})</summary>`;
       for(const c of q)s+=`<div class="item"><span class="tag ${(VERD[c.verdict]||["t-warn"])[0]}">${(VERD[c.verdict]||["",c.verdict])[1]}</span>${esc(c.text.replace(/\s*\[\d+\]/g,"").slice(0,160))}<div class="quote">«${esc(c.quote)}»</div></div>`;
@@ -699,6 +1024,23 @@ function render(r,pending){
       <div class="txt" title="Bấm để xem đủ">${esc(x.text)}</div>${(x.images&&x.images.length)?`<div class="thumbs">${x.images.map(im=>`<a href="${esc(im.url)}" target="_blank"><img loading="lazy" src="${esc(im.url)}" alt="ảnh bảng">${fmt(im.t)}</a>`).join("")}</div>`:""}</div>`;
   }
   s+="</div>";$("result").innerHTML=s;
+  if(r.saved && !pending && r.answer_id){
+    const form=document.createElement("form");
+    form.className="card";
+    form.innerHTML='<b>Phản hồi trên máy</b> <select name="rating"><option value="correct">Chính xác</option><option value="wrong_content">Sai nội dung</option><option value="wrong_source">Sai nguồn</option><option value="bad_translation">Dịch sai</option><option value="wrong_formula">Sai công thức</option><option value="missing_info">Thiếu thông tin</option></select> <textarea name="correction" placeholder="Đáp án đúng (tuỳ chọn)" maxlength="5000"></textarea><label><input type="checkbox" name="candidate"> Dùng làm câu kiểm thử</label> <button type="submit">Lưu phản hồi</button> <output></output>';
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      const b=form.querySelector("button"), msg=form.querySelector("output"), f=form.elements;
+      b.disabled=true;
+      try{
+        const resp=await fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({answer_id:r.answer_id,labels:[f.rating.value],correct_answer:f.correction.value,use_as_test:f.candidate.checked})});
+        if(!resp.ok)throw Error();
+        msg.textContent="Đã lưu trên máy.";
+      }catch{msg.textContent="Chưa lưu được phản hồi.";b.disabled=false}
+    };
+    $("result").append(form);
+  }
 }
 
 document.addEventListener("click",e=>{
@@ -716,7 +1058,8 @@ async function ask(){
   const tick=setInterval(()=>{$("busy").innerHTML=`<span class="spin"></span> Đang tìm và trả lời… ${Math.round((Date.now()-t0)/1000)} s`},500);
   try{
     const r=await fetch("/api/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:q,doc:$("doc").value,subject:$("subj").value,
-      lang:$("lang").value,no_check:!$("check").checked,strict:$("strict").checked,second:$("second").checked})});
+      date_from:$("dfrom").value||null,date_to:$("dto").value||null,only:$("kind").value?[$("kind").value]:null,
+      lang:$("lang").value,no_check:!$("check").checked,strict:$("strict").checked,second:$("second").checked,save:$("save").checked})});
     const j=await r.json();
     if(!r.ok||j.error){$("err").textContent=j.error||("Lỗi "+r.status)}
     else{render(j,!!j.check_id);
@@ -749,7 +1092,8 @@ async function status(){
     sel.value=[...sel.options].some(o=>o.value===cur)?cur:"";
     const L=$("log"),run=j.job.running;
     if(run||j.job.log.length){L.style.display="block";L.textContent=(run?"⏳ ":(j.job.ok?"✓ ":"✗ "))+j.job.name+"\n"+j.job.log.join("\n");L.scrollTop=L.scrollHeight}
-    $("btnIndex").disabled=$("btnProc").disabled=run;
+    $("btnIndex").disabled=$("btnProc").disabled=$("btnExam").disabled=run;
+    if(j.auto&&document.activeElement!==$("auto"))$("auto").checked=j.auto.on;
     if(lastJobRunning&&!run){loadHist();if(j.task_time&&j.task_time!==lastTask)loadTask()}lastJobRunning=run;
   }catch(e){$("docinfo").textContent="Mất kết nối với app."}
 }
@@ -760,22 +1104,201 @@ $("btnTask").onclick=()=>{const d=$("doc").value;$("err").textContent="";
   $("result").innerHTML=`<div class="card muted"><span class="spin"></span> Đang phân tích «${esc(d)}»… mỗi bước ~15–25 s, tiến độ hiện ở khung bên phải.</div>`;
   job("/api/task",{doc:d,subject:$("subj").value,check:$("check").checked})};
 $("subj").onchange=()=>{try{localStorage.setItem("ra_subj",$("subj").value)}catch(e){}status()};
+$("btnExam").onclick=()=>{const s=$("subj").value;if(!s||s==="__all__"||s==="(chung)"){alert("Chọn một môn ở ô “Môn” trước.");return}job("/api/exam",{subject:s})};
+$("auto").onchange=async e=>{await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({auto_process:e.target.checked})});status()};
 $("btnProc").onclick=()=>{const s=prompt("Bài nằm trong thư mục môn sẽ tự lấy tên môn theo thư mục.\nTên môn (tiếng Nga) cho các bài nằm thẳng trong data\\lectures:","Строительная механика");if(s!==null)job("/api/process",{subject:s,lang:$("lang").value})};
 async function loadHist(){try{const h=await (await fetch("/api/history")).json();
   $("hist").innerHTML=h.length?h.slice(0,15).map(x=>`<div data-q="${esc(x.question)}" title="${esc(x.time)}">${esc(x.question)}</div>`).join(""):'<span class="muted">Chưa có.</span>'}catch(e){}}
 status();loadHist();setInterval(status,3000);
+
+// ---- v2.15: Nhiệm vụ học tập ----
+const CAT={homework:"Bài tập về nhà",required_assignment:"Bài bắt buộc",optional_assignment:"Bài không bắt buộc",correction:"Sửa bài",
+ submission:"Hạn nộp",exam:"Thi / kiểm tra",consultation:"Консультация",defence:"Bảo vệ (защита)",software:"Phần mềm",format:"Định dạng",grading:"Tiêu chí chấm",instruction:"Dặn dò"};
+const OBL={mandatory:"bắt buộc",optional:"không bắt buộc",cancelled:"đã huỷ / không cần",unknown:"chưa rõ mức bắt buộc"};
+const UST={pending:["t-warn","chưa xác nhận"],confirmed:["t-ok","đã xác nhận"],edited:["t-ok","đã sửa"],rejected:["t-bad","đã từ chối"]};
+const REL={duplicate:"trùng với",deadline_changed:"đổi hạn so với",cancelled:"huỷ yêu cầu ở",supplemented:"bổ sung cho"};
+let TASKS=[],REVIEWED=[];const EDIT=new Set();
+function showPane(t){$("paneAsk").hidden=t!=="ask";$("paneTasks").hidden=t!=="tasks";$("tabAsk").classList.toggle("on",t==="ask");$("tabTasks").classList.toggle("on",t==="tasks");if(t==="tasks")loadTasks()}
+$("tabAsk").onclick=()=>showPane("ask");$("tabTasks").onclick=()=>showPane("tasks");
+async function loadTasks(){
+  const p=new URLSearchParams({subject:$("tSubj").value,status:$("tStatus").value,due:$("tDue").value,completion:$("tComp").value});
+  try{const j=await (await fetch("/api/assignments?"+p)).json();TASKS=j.tasks||[];REVIEWED=j.reviewed||[];
+    const subs=[...new Set($("subj").innerHTML.match(/<option>([^<]*)<\/option>/g)?.map(x=>x.replace(/<\/?option>/g,""))||[])],cur=$("tSubj").value;
+    $("tSubj").innerHTML='<option value="__all__">tất cả các môn</option>'+subs.map(x=>`<option>${x}</option>`).join("");$("tSubj").value=[...$("tSubj").options].some(o=>o.value===cur)?cur:"__all__";
+    const di=j.date_issues||[];
+    $("tDates").innerHTML=di.length?`<details class="all" style="margin-top:8px"><summary>${di.length} bài chưa xác định được ngày (hạn của các bài này không được quy đổi)</summary>${di.map(d=>`<div class="item">${esc(d.doc)} — ${d.status==="conflict"?`tên file ${esc(d.candidates.filename)} ≠ ghi âm ${esc(d.candidates.recorded)}`:"không có ngày"}</div>`).join("")}<div class="muted">Khai ngày đúng trong <code>data\\lecture_dates.json</code>, ví dụ {"11. 11 динамика": "2026-11-11"}, rồi bấm Quét lại.</div></details>`:"";
+    renderTasks()}catch(e){$("tList").textContent="Không tải được danh sách."}}
+function renderTasks(){
+  if(!TASKS.length){$("tList").innerHTML='<span class="muted">Chưa có nhiệm vụ nào. Bấm “Quét lại bài giảng”.</span>';return}
+  const byLec={};for(const t of TASKS)(byLec[t.lecture_id||"(không rõ bài)"]??=[]).push(t);
+  let s="";
+  for(const [lec,ts] of Object.entries(byLec)){
+    const rv=REVIEWED.includes(lec);
+    s+=`<div style="margin:14px 0 4px;font-weight:600">${esc(lec)} <span class="muted">${esc(ts[0].subject||"")} · ngày bài ${esc(ts[0].lecture_date||"?")}</span>
+      <button data-rev="${esc(lec)}" data-on="${rv?0:1}" style="font-size:12px;padding:2px 8px;margin-left:6px">${rv?"✓ đã duyệt xong bài này":"Đánh dấu đã duyệt xong bài"}</button></div>`;
+    for(const t of ts){
+      const u=UST[t.user_status]||["",t.user_status];
+      const due=t.deadline_date?(t.deadline_precision==="week"&&t.deadline_end?`tuần ${esc(t.deadline_date)} → ${esc(t.deadline_end)}`:esc(t.deadline_date)):(t.deadline_raw?`chưa quy đổi «${esc(t.deadline_raw)}»`:"không nêu hạn");
+      const links=(t.links||[]).map(l=>`${REL[l.relation]||l.relation} một mục khác${l.detail&&l.detail.from?` (${esc(l.detail.from)} → ${esc(l.detail.to)})`:""}`).join("; ");
+      s+=`<div class="task ${t.completion==="done"?"done":""} ${t.user_status==="rejected"?"rejected":""}" data-id="${esc(t.id)}">
+        <h3><span class="tag ${u[0]}">${u[1]}</span>${esc(t.title)}</h3>
+        <div class="meta">${esc(CAT[t.category]||t.category||"")} · ${esc(OBL[t.obligation]||"")} · hạn: <b>${due}</b>${t.deadline_basis?` <span title="${esc(t.deadline_basis)}">ⓘ</span>`:""} · bằng chứng: ${esc(t.evidence_status||"")}${t.origin==="manual"?" · bạn tự thêm":""}</div>
+        <div style="margin-top:4px">${esc(t.description_vi||"")}</div>
+        ${t.quote_ru?`<div class="ru">«${esc(t.quote_ru)}»</div>`:""}
+        ${links?`<div class="meta" style="margin-top:4px">⚠ ${links}</div>`:""}
+        ${EDIT.has(t.id)?`<div class="edit"><input data-f="title" value="${esc(t.title)}"><textarea data-f="description_vi">${esc(t.description_vi||"")}</textarea>
+          <label>Hạn <input type="date" data-f="deadline_date" value="${esc(t.deadline_date||"")}"></label>
+          <label>Mức <select data-f="obligation">${Object.entries(OBL).map(([k,v])=>`<option value="${k}" ${k===t.obligation?"selected":""}>${v}</option>`).join("")}</select></label>
+          <button data-act="save">Lưu sửa</button><button data-act="cancel">Huỷ</button></div>`:""}
+        <div class="acts">${t.audio&&t.ts_start!=null?`<button data-play="${esc(t.audio)}" data-start="${t.ts_start}" data-label="${esc(lec)}">Nghe từ ${fmt(t.ts_start)}</button>`:""}
+          ${t.user_status!=="confirmed"&&t.user_status!=="edited"?`<button data-act="confirm">Xác nhận</button>`:""}
+          ${t.user_status!=="rejected"?`<button data-act="reject">Từ chối</button>`:`<button data-act="reset">Bỏ từ chối</button>`}
+          <button data-act="edit">Sửa</button>
+          ${t.completion==="done"?`<button data-act="reopen">Mở lại</button>`:`<button data-act="done">Đánh dấu hoàn thành</button>`}
+          <button data-act="hist">Lịch sử</button></div><div class="hist-out muted"></div></div>`}}
+  $("tList").innerHTML=s}
+async function tPost(path,body){const r=await fetch("/api/assignments/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));if(!r.ok||j.error){$("tErr").textContent=j.error||("Lỗi "+r.status);return null}$("tErr").textContent="";return j}
+$("tList").addEventListener("click",async e=>{
+  const rv=e.target.closest("[data-rev]");if(rv){if(await tPost("reviewed",{lecture_id:rv.dataset.rev,reviewed:rv.dataset.on==="1"}))loadTasks();return}
+  const b=e.target.closest("[data-act]");if(!b)return;const card=b.closest(".task"),id=card.dataset.id,a=b.dataset.act;
+  if(a==="edit"){EDIT.add(id);renderTasks();return}if(a==="cancel"){EDIT.delete(id);renderTasks();return}
+  if(a==="hist"){const h=await (await fetch("/api/assignments/history?id="+id)).json();card.querySelector(".hist-out").innerHTML=(Array.isArray(h)?h:[]).map(x=>`${esc(x.time)} · ${esc(x.kind)}`).join("<br>");return}
+  if(a==="save"){const f={};card.querySelectorAll("[data-f]").forEach(x=>f[x.dataset.f]=x.value);if(!f.deadline_date)delete f.deadline_date;
+    if(await tPost("update",{id,action:"edit",fields:f})){EDIT.delete(id);loadTasks()}return}
+  if(await tPost("update",{id,action:a}))loadTasks()});
+["tSubj","tStatus","tDue","tComp"].forEach(k=>$(k).onchange=loadTasks);
+$("tScan").onclick=async()=>{await tPost("scan",{});$("tList").innerHTML='<span class="spin"></span> Đang quét… (tiến độ ở khung bên phải)';setTimeout(loadTasks,4000)};
+$("tAddOpen").onclick=()=>{$("tAdd").hidden=!$("tAdd").hidden};
+$("tAddSave").onclick=async()=>{const s=$("tSubj").value;
+  if(await tPost("add",{title:$("tAddTitle").value,lecture_id:$("tAddLec").value,deadline_date:$("tAddDue").value||null,description_vi:$("tAddDesc").value,subject:s==="__all__"?"":s})){$("tAdd").hidden=true;$("tAddTitle").value="";loadTasks()}};
+
+// Private summaries. Only the deliberate send click can invoke /confirm.
+(()=>{
+  const dialog=$("clDialog"), box=$("clBody"), code=$("clCode"), phrase=$("clPhrase"), agree=$("clConsent");
+  let pending=null, busy=false, timer=null, until=0, seen=false, ready=false;
+  const issue=async(action,data={})=>{
+    const res=await fetch("/api/claude/"+action,{method:"POST",cache:"no-store",redirect:"error",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+    if(res.status===403 && !res.headers.get("Content-Type")?.includes("json"))throw Error("Phiên hết hạn. Mở lại ứng dụng.");
+    const j=await res.json();
+    if(!res.ok)throw Error(j.error||"Yêu cầu không được chấp nhận.");
+    return j;
+  };
+  function clearReview(){
+    clearInterval(timer);pending=null;seen=false;agree.checked=false;phrase.value=code.value="";
+    box.textContent=$("clChallenge").textContent=$("clInfo").textContent="";
+    $("clSend").disabled=true;
+  }
+  function screen(mode,msg){
+    for(const [id,name] of [["clSetup","setup"],["clStart","setup"],["clReview","review"],["clSend","review"],["clResult","done"]])
+      $(id).hidden=mode!==name;
+    $("clStatus").textContent=msg;$("clStatus").className=mode==="error"?"bad":"";
+    $("clState").textContent=mode==="sending"?"ĐANG GỬI":"OFFLINE";
+    $("clClose").textContent=mode==="review"?"Hủy và đóng":"Đóng";
+    $("clClose").disabled=busy;
+  }
+  function enable(){
+    if(!pending)return;
+    if(box.scrollTop+box.clientHeight>=box.scrollHeight-3 && box.clientHeight>0)seen=true;
+    $("clHint").textContent=!seen?"Cuộn đến cuối để duyệt":phrase.value?"Hãy che hoặc xóa cụm từ đã nhập":"";
+    $("clHide").disabled=!phrase.value.trim()||busy;
+    $("clSend").disabled=busy||!seen||!agree.checked||code.value!==pending.code||!!phrase.value||performance.now()>=until;
+  }
+  function cancel(){
+    if(pending)issue("cancel",{ticket:pending.ticket}).catch(()=>{});
+    clearReview();
+  }
+  function tick(){
+    if(!pending)return;
+    const left=Math.ceil((until-performance.now())/1000);
+    if(left<=0){cancel();screen("error","Hết thời gian duyệt. Không gửi thêm.");return}
+    $("clState").textContent="CHỜ DUYỆT · "+left+" giây";
+  }
+  function display(j){
+    clearReview();
+    $("clRun").textContent="Thư mục trên máy · index/claude-private/"+j.run;
+    if(j.state==="done"){
+      $("clResult").textContent=j.summary;
+      screen("done","Đã lưu bản tóm tắt trong summary.txt.");return;
+    }
+    pending=j;until=performance.now()+j.ttl*1000;
+    screen("review",j.stage+" · Chưa gửi yêu cầu này");
+    $("clInfo").textContent="PRIVATE / CONFIDENTIAL · "+j.model+" · HTTPS POST https://api.anthropic.com/v1/messages";
+    $("clChallenge").textContent=j.code;
+    box.textContent=j.preview;box.scrollTop=0;dialog.scrollTop=0;
+    tick();timer=setInterval(tick,250);enable();
+  }
+  async function act(mode,msg,fn){
+    if(busy)return;
+    busy=true;clearInterval(timer);screen(mode,msg);
+    try{const j=await fn();busy=false;if(j)display(j)}
+    catch(e){busy=false;cancel();screen("error",e.message+" Không tự gửi lại.")}
+    finally{$("clClose").disabled=false}
+  }
+  function validModel(){
+    $("clStart").disabled=!ready||!$("clFile").value||!/^claude-[a-z0-9.-]{1,100}$/.test($("clModel").value.trim());
+  }
+  $("clOpen").onclick=()=>{
+    if(busy)return;
+    dialog.showModal();ready=false;$("clFile").replaceChildren();$("clModel").value="";$("clLang").value=$("lang").value;
+    act("loading","Đang đọc danh sách trên máy…",async()=>{
+      const j=await issue("files");
+      $("clFile").add(new Option("Chọn một bài trong data/lectures",""));
+      for(const f of j.files)$("clFile").add(new Option(f.name,f.id));
+      ready=j.configured&&!!j.files.length;
+      screen("setup",!j.configured?"Thiếu ANTHROPIC_API_KEY trên máy chủ. Thiết lập khóa rồi mở lại ứng dụng.":
+        !j.files.length?"Chưa có bản ghi phù hợp trong data/lectures.":"Chọn một bài giảng riêng tư để xem trước tại máy.");
+      validModel();
+    });
+  };
+  $("clFile").onchange=$("clModel").oninput=validModel;
+  $("clStart").onclick=()=>act("loading","Đang phiên âm trên máy. Chưa gửi dữ liệu ra ngoài…",()=>
+    issue("prepare",{file:$("clFile").value,model:$("clModel").value.trim(),lang:$("clLang").value}));
+  box.onscroll=code.oninput=agree.onchange=phrase.oninput=enable;
+  $("clHide").onclick=()=>{
+    if(!pending||busy||!phrase.value.trim())return;
+    const data={ticket:pending.ticket,phrase:phrase.value};
+    act("loading","Đang che trên máy…",()=>issue("redact",data));
+  };
+  $("clSend").onclick=()=>{
+    enable();if(!pending||busy||$("clSend").disabled)return;
+    const item=pending,body=box.textContent,answer=code.value;
+    if(body!==item.preview){cancel();screen("error","Nội dung đã thay đổi. Đã hủy.");return}
+    act("sending","Đang gửi đúng một yêu cầu đã duyệt…",async()=>{
+      const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(body));
+      const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+      if(performance.now()>=until||item!==pending||!dialog.open)throw Error("Lượt duyệt không còn hiệu lực.");
+      clearReview();
+      return issue("confirm",{ticket:item.ticket,code:answer,consent:true,digest});
+    });
+  };
+  function close(){
+    if(busy)return;
+    cancel();$("clFile").replaceChildren();$("clResult").textContent=$("clRun").textContent="";dialog.close();
+  }
+  $("clClose").onclick=close;dialog.oncancel=e=>{e.preventDefault();close()};
+  window.addEventListener("pagehide",()=>{if(dialog.open){cancel();$("clResult").textContent="";dialog.close()}});
+})();
 </script></body></html>
 """
 
 
 def main():
+    global BOOT_DEADLINE
     srv = ThreadingHTTPServer((HOST, PORT), H)
+    BOOT_DEADLINE = time.monotonic() + 120
     url = f"http://{HOST}:{PORT}/"
     print(f"Trợ lý bài giảng đang chạy: {url}")
-    print(f"Dữ liệu: {DATA}   |   Chỉ mục: {INDEX}")
+    print("Phiên riêng tư 30 phút. Khởi động lại để mở phiên mới.")
     print("Đóng cửa sổ này (hoặc Ctrl+C) để tắt.")
-    if "--no-browser" not in sys.argv:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    threading.Thread(target=auto_loop, daemon=True).start()
+    if settings().get("auto_process"):
+        print("Tự xử lý ghi âm mới: BẬT (thả file vào data\\lectures\\<môn>, tắt bằng ô trên web).")
+    if "--no-browser" in sys.argv:
+        print("Chế độ không mở trình duyệt: API khóa, chỉ xử lý nền.")
+    else:
+        threading.Timer(1.0, lambda: webbrowser.open(url + "open#" + BOOT)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
