@@ -93,6 +93,10 @@ def _sim(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio()
 
 
+def window_id(w: dict, per: int) -> str:
+    return hashlib.sha1(f"{PROMPT_VERSION}|{per}|{w['doc']}|{w['text']}".encode("utf-8")).hexdigest()[:16]
+
+
 def gen_cards(subject: str, chunks: list[dict], per: int, cache: dict, cache_p: Path) -> list[dict]:
     ws = windows(chunks)
     cards = []
@@ -101,7 +105,7 @@ def gen_cards(subject: str, chunks: list[dict], per: int, cache: dict, cache_p: 
     for i, w in enumerate(ws, 1):
         if len(w["text"]) < 600:
             continue
-        key = hashlib.sha1(f"{PROMPT_VERSION}|{per}|{w['doc']}|{w['text']}".encode("utf-8")).hexdigest()[:16]
+        key = window_id(w, per)
         if key not in cache:
             n_new += 1
             log(f"[{i}/{len(ws)}] {w['doc']} {lt.fmt_ts(w['start'])}–{lt.fmt_ts(w['end'])}")

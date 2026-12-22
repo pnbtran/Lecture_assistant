@@ -296,6 +296,7 @@ def save_settings(**kw) -> None:
 
 AUTO = {"last": "", "pending": 0}
 TRANSLATE_JOB = "Dịch bản ghi sang tiếng Việt"
+CARDS_JOB = "Tạo thẻ khái niệm"
 
 
 def auto_loop():
@@ -507,8 +508,8 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             try:
                 prog, error = study.progress(DATA), ""
             except (OSError, ValueError):
-                prog, error = {"known": [], "hidden": [], "fixes": {}}, "Không đọc được tệp tiến độ ôn tập. Tệp được giữ nguyên, tạm thời không lưu được."
-            return self._json(study.build(DATA, subj) | {"subjects": subs, "progress": prog, "error": error})
+                prog, error = {"known": [], "hidden": [], "approved": [], "fixes": {}}, "Không đọc được tệp tiến độ ôn tập. Tệp được giữ nguyên, tạm thời không lưu được."
+            return self._json(study.build(DATA, subj) | {"subjects": subs, "progress": prog, "error": error, "gen": dict(study.GEN)})
         if path == "/api/transcripts":
             return self._json(transcript.lessons(DATA))
         if path == "/api/transcript":
@@ -557,6 +558,12 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json({"error": "Yêu cầu bị từ chối"}, 403)
         if u.path.startswith("/api/assignments/"):
             return self._assign_post(u.path[len("/api/assignments/"):], body)
+        if u.path == "/api/study/generate":
+            key = body.get("id")
+            if not isinstance(key, str) or not any(x["id"] == key for x in transcript.lessons(DATA)):
+                return self._json({"error": "Không có bài này."}, 404)
+            ok = run_job(CARDS_JOB, lambda: study.generate(DATA, key))
+            return self._json({"started": True} if ok else {"error": f"Đang bận: {JOB['name']}."}, 200 if ok else 409)
         if u.path == "/api/study/mark":
             try:
                 return self._json(study.mark(DATA, body.get("id"), body.get("action"), body.get("vi", "")))
@@ -1024,6 +1031,10 @@ body.logsum .onlytext{display:none!important}
 .fc b{font-size:clamp(22px,3.6vw,32px);line-height:1.3;letter-spacing:-.4px;overflow-wrap:anywhere}.fc span{font-size:15px;color:var(--muted);overflow-wrap:anywhere;font-weight:400}
 .meter{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:16px 0 6px}.meter i{display:block;height:100%;background:var(--accent)}
 .fcinfo{display:flex;justify-content:space-between;gap:10px;font-size:14px;color:var(--muted)}
+.fc.long b{font-size:19px;line-height:1.6;letter-spacing:0;font-weight:500}.fc q{font-size:14px;color:var(--muted);border-left:3px solid var(--accent);padding-left:12px;quotes:none}
+.quiz h3{font-size:clamp(20px,3vw,27px);line-height:1.35;margin:6px 0 18px;overflow-wrap:anywhere}.opt{display:flex;gap:12px;width:100%;text-align:left;padding:14px 16px;margin:0 0 10px;font-size:16px;line-height:1.5;border-radius:12px;overflow-wrap:anywhere}
+.opt i{font-style:normal;color:var(--muted);flex:none}.opt:disabled{opacity:1;cursor:default;color:var(--text)}.opt.good{background:var(--ok-bg);border-color:var(--ok);color:var(--ok)}.opt.bad{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+.miss{padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .fcnav{display:flex;flex-wrap:wrap;gap:8px}#fcKnow{margin-left:auto}
 .fcmore{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;font-size:14px;align-items:center}
 .vlist{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto;gap:0 18px}.vlist>*{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;font-size:15px}.vlist button{font-size:13px}
@@ -1070,10 +1081,12 @@ body.logsum .onlytext{display:none!important}
     <p class="intro">Từ vựng và sơ đồ rút từ tóm tắt máy của bài giảng. Nghĩa có thể sai: sửa hoặc ẩn thẻ, và mở lời giảng gốc để đối chiếu.</p>
     <div class="card"><div class="logbar">
       <label>Môn <select id="stSubj"></select></label>
-      <div class="seg" id="stView" role="group" aria-label="Kiểu ôn tập"><button data-v="map" aria-pressed="true">Sơ đồ tư duy</button><button data-v="cards" aria-pressed="false">Thẻ từ vựng</button><button data-v="list" aria-pressed="false">Danh sách từ</button></div>
+      <div class="seg" id="stView" role="group" aria-label="Kiểu ôn tập"><button data-v="map" aria-pressed="true">Sơ đồ tư duy</button><button data-v="cards" aria-pressed="false">Thẻ từ vựng</button><button data-v="deep" aria-pressed="false">Thẻ khái niệm</button><button data-v="quiz" aria-pressed="false">Quiz</button><button data-v="list" aria-pressed="false">Danh sách từ</button></div>
       <label>Bài <select id="stLesson"></select></label>
     </div><div class="err" id="stErr" role="alert"></div></div>
     <div id="stMap"></div>
+    <div class="card" id="stGen" hidden><div class="logbar"><button class="primary" id="genGo">Tạo thẻ cho bài này</button><span id="genInfo" class="muted" role="status"></span></div></div>
+    <div id="stQuiz" hidden></div>
     <div id="stCards" hidden>
       <div class="logbar">
         <div class="seg" id="fcDir" role="group" aria-label="Chiều hỏi"><button data-d="ru" aria-pressed="true">Nga → Việt</button><button data-d="vi" aria-pressed="false">Việt → Nga</button></div>
@@ -1614,27 +1627,32 @@ document.addEventListener("click",async e=>{
 const HUES=["#2f6fed","#d6336c","#0b8f7a","#c77700","#7a4fe0","#e0602b","#1493c4","#5c6b7a"];
 let ST=null,stView="map",deck=[],pos=0,flipped=false,dir="ru",only=null,edit=false,stSeq=0;
 $("tabStudy").onclick=()=>{showPane("study");if(!ST)loadStudy()};
-async function loadStudy(){
+async function loadStudy(keep){
   const seq=++stSeq;let want=$("stSubj").value;if(!want)try{want=localStorage.getItem("ra_study")||""}catch(e){}
   $("stErr").textContent="";
   let j;try{const r=await fetch("/api/study?subject="+encodeURIComponent(want));j=await r.json();if(!r.ok)throw 0}catch(e){if(seq===stSeq)$("stErr").textContent="Không tải được. Kiểm tra ứng dụng còn chạy hoặc phiên đã hết hạn.";return}
   if(seq!==stSeq)return;
-  ST=j;ST.known=new Set(j.progress.known);ST.hidden=new Set(j.progress.hidden);ST.by=new Map(j.cards.map(c=>[c.id,c]));only=null;
+  ST=j;ST.known=new Set(j.progress.known);ST.hidden=new Set(j.progress.hidden);ST.ok=new Set(j.progress.approved);ST.by=new Map(j.cards.map(c=>[c.id,c]));only=null;
   $("stErr").textContent=j.error;
   $("stSubj").innerHTML=j.subjects.map(x=>`<option value="${esc(x)}">${esc(x||"(chung)")}</option>`).join("");$("stSubj").value=j.subject;
   try{localStorage.setItem("ra_study",j.subject)}catch(e){}
   $("stLesson").innerHTML='<option value="">cả môn</option>'+j.lessons.map((x,i)=>`<option value="${i}">${esc(x.doc)}${x.date?" · "+esc(x.date):""}</option>`).join("");
+  if(keep){const i=j.lessons.findIndex(x=>x.id===keep);if(i>=0)$("stLesson").value=i}
   drawStudy();
 }
 const lesson=()=>$("stLesson").value===""?null:ST.lessons[$("stLesson").value];
 const vi=c=>ST.progress.fixes[c.id]||c.vi;
 const lessonIds=l=>new Set(l.sections.flatMap(s=>s.terms));
-function pool(){const l=lesson(),ids=only?only.ids:l?lessonIds(l):null;return ST.cards.filter(c=>!ids||ids.has(c.id))}
+function pool(){
+  const l=lesson();
+  if(stView==="deep")return ST.concepts.filter(c=>!l||c.refs[0].id===l.id);
+  const ids=only?only.ids:l?lessonIds(l):null;return ST.cards.filter(c=>!ids||ids.has(c.id));
+}
 function drawStudy(){
   for(const b of $("stView").children)b.setAttribute("aria-pressed",b.dataset.v===stView);
-  $("stMap").hidden=stView!=="map";$("stCards").hidden=stView!=="cards";$("stList").hidden=stView!=="list";
-  if(!ST.lessons.length){for(const k of ["stMap","stCards","stList"])$(k).hidden=k!=="stMap";$("stMap").innerHTML='<div class="card muted">Môn này chưa có bài nào được tóm tắt. Bấm “Xử lý bài giảng mới” ở tab Hỏi đáp trước.</div>';return}
-  if(stView==="map")drawMap();else if(stView==="cards")newDeck(false);else drawList();
+  $("stMap").hidden=stView!=="map";$("stCards").hidden=stView!=="cards"&&stView!=="deep";$("stList").hidden=stView!=="list";$("stQuiz").hidden=stView!=="quiz";$("stGen").hidden=stView!=="deep";$("fcDir").hidden=stView==="deep";
+  if(!ST.lessons.length){for(const k of ["stMap","stCards","stList","stQuiz","stGen"])$(k).hidden=k!=="stMap";$("stMap").innerHTML='<div class="card muted">Môn này chưa có bài nào được tóm tắt. Bấm “Xử lý bài giảng mới” ở tab Hỏi đáp trước.</div>';return}
+  if(stView==="map")drawMap();else if(stView==="cards"||stView==="deep"){genStatus();newDeck(false)}else if(stView==="quiz")quizSetup();else drawList();
 }
 function drawMap(){
   const l=lesson(),chips=ids=>{const v=ids.map(i=>ST.by.get(i)).filter(c=>c&&!ST.hidden.has(c.id));return v.length?'<div class="chips">'+v.slice(0,6).map(c=>`<span lang="ru" title="${esc(vi(c))}">${esc(c.ru)}</span>`).join("")+(v.length>6?`<span>+${v.length-6}</span>`:"")+"</div>":""};
@@ -1668,10 +1686,11 @@ function newDeck(mix){
 }
 function drawCard(){
   const all=pool().filter(c=>!ST.hidden.has(c.id)),known=all.filter(c=>ST.known.has(c.id)).length,c=deck[pos];
-  $("fcAll").hidden=!only;if(only)$("fcAll").textContent="✕ "+only.name;
+  const deep=stView==="deep";$("fcAll").hidden=!only||deep;if(only)$("fcAll").textContent="✕ "+only.name;
   $("fcPos").textContent=deck.length?`Thẻ ${pos+1} / ${deck.length}`:"";$("fcKnown").textContent=`Đã thuộc ${known}/${all.length}`;
   $("fcBar").style.width=(all.length?known/all.length*100:0)+"%";
-  if(!c){$("fcBox").innerHTML=`<div class="card muted" style="margin-top:14px">${all.length?"Bạn đã thuộc hết các thẻ ở đây.":"Không có thẻ nào."}</div>`;return}
+  if(!c){$("fcBox").innerHTML=`<div class="card muted" style="margin-top:14px">${all.length?"Bạn đã thuộc hết các thẻ ở đây.":deep?"Chưa có thẻ khái niệm. Chọn một bài rồi bấm “Tạo thẻ cho bài này”.":"Không có thẻ nào."}</div>`;return}
+  if(deep){drawDeep(c);return}
   const front=dir==="ru"?`<b lang="ru">${esc(c.ru)}</b>`:`<b lang="vi">${esc(vi(c))}</b>`,back=dir==="ru"?`<b lang="vi">${esc(vi(c))}</b>`:`<b lang="ru">${esc(c.ru)}</b>`;
   $("fcBox").innerHTML=`<button class="fc" id="fcCard" aria-live="polite">${flipped?front.replace("<b","<span").replace("</b>","</span>")+back+(c.more&&!ST.progress.fixes[c.id]?`<span>${esc(c.more)}</span>`:"")+(ST.progress.fixes[c.id]?"<span>Nghĩa do bạn sửa.</span>":""):front+"<span>Bấm để xem nghĩa</span>"}</button>
   <div class="fcnav"><button id="fcPrev">← Trước</button><button id="fcFlip">Lật</button><button class="primary" id="fcNext">Sau →</button><button id="fcKnow" aria-pressed="${ST.known.has(c.id)}">${ST.known.has(c.id)?"✓ Đã thuộc":"Đánh dấu đã thuộc"}</button></div>
@@ -1680,11 +1699,93 @@ function drawCard(){
   <p class="muted">Phím tắt: ← → chuyển thẻ, Space lật, K đánh dấu đã thuộc.</p>`;
   if(edit)$("fcVi").focus();
 }
+function drawDeep(c){
+  const ok=ST.ok.has(c.id);
+  $("fcBox").innerHTML=`<button class="fc${flipped?" long":""}" id="fcCard" aria-live="polite">${flipped?`<span lang="ru">${esc(c.ru)}</span><b lang="vi">${esc(vi(c))}</b><q lang="ru">${esc(c.quote)}</q>`:`<b lang="ru">${esc(c.ru)}</b><span lang="vi">${esc(c.q_vi)}</span><span>Bấm để xem đáp án</span>`}</button>
+  <div class="fcnav"><button id="fcPrev">← Trước</button><button id="fcFlip">Lật</button><button class="primary" id="fcNext">Sau →</button><button id="fcKnow" aria-pressed="${ST.known.has(c.id)}">${ST.known.has(c.id)?"✓ Đã thuộc":"Đánh dấu đã thuộc"}</button></div>
+  <div class="fcmore"><button id="fcOk" class="${ok?"":"primary"}">${ok?"✓ Đã duyệt, dùng cho quiz":"Duyệt: đáp án đúng"}</button><button data-log="${esc(c.refs[0].doc)}" data-subject="${esc(ST.subject)}" data-at="${Number(c.refs[0].start)}">Lời giảng ${fmt(c.refs[0].start)}</button><button id="fcEdit">Sửa đáp án</button><button id="fcHide">Ẩn thẻ</button></div>
+  ${edit?`<div class="fcmore"><textarea id="fcVi" maxlength="2000" rows="4" aria-label="Đáp án" style="flex:1 1 100%">${esc(vi(c))}</textarea><button class="primary" id="fcSave">Lưu</button>${ST.progress.fixes[c.id]?'<button id="fcReset">Dùng lại đáp án máy</button>':""}</div>`:""}
+  <p class="muted">${ST.progress.fixes[c.id]?"Đáp án do bạn sửa. ":"Đáp án do máy viết từ lời giảng, có thể sai. "}Phím tắt: ← → chuyển thẻ, Space lật, K đánh dấu đã thuộc.</p>`;
+  if(edit)$("fcVi").focus();
+}
+let genTimer=0;
+function genStatus(){
+  const l=lesson(),g=ST.gen;$("genGo").disabled=!l||!!genTimer;
+  if(genTimer)return;
+  let m=!l?"Chọn một bài ở ô “Bài” để tạo thẻ. Ollama viết khoảng 2 câu cho mỗi 10 phút giảng.":l.concepts==null?"Bài này chưa có thẻ.":`Bài này có ${l.concepts} thẻ.`;
+  if(l&&g.id===l.id){if(!g.parts)m="Lời giảng ghi được của bài này quá ngắn để tạo thẻ.";else if(g.failed)m+=` ${g.failed}/${g.parts} phần bị lỗi, bấm lại để làm tiếp.`}
+  $("genInfo").textContent=m;$("genGo").textContent=l&&l.concepts!=null?"Tạo tiếp phần còn thiếu":"Tạo thẻ cho bài này";
+}
+$("genGo").onclick=async()=>{
+  const l=lesson();if(!l||genTimer)return;$("stErr").textContent="";
+  try{const r=await fetch("/api/study/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:l.id})});const j=await r.json();if(!r.ok){$("stErr").textContent=j.error||"Không tạo được.";return}}
+  catch(e){$("stErr").textContent="Không kết nối được tới app.";return}
+  $("genGo").disabled=true;const t0=Date.now(),id=l.id,subj=ST.subject;
+  genTimer=setInterval(async()=>{
+    $("genInfo").innerHTML='<span class="spin"></span> Ollama đang viết thẻ… '+Math.round((Date.now()-t0)/1000)+" s. Hỏi đáp tạm dừng trong lúc này.";
+    let j;try{j=await (await fetch("/api/status")).json()}catch(e){clearInterval(genTimer);genTimer=0;$("stErr").textContent="Mất kết nối hoặc phiên đã hết hạn. Mở lại ứng dụng để xem kết quả.";genStatus();return}
+    if(j.job.running||!genTimer)return;
+    clearInterval(genTimer);genTimer=0;
+    if(ST.subject===subj)await loadStudy(lesson()?.id||id);
+    if(j.job.ok===false)$("stErr").textContent="Tạo thẻ bị dừng. Kiểm tra Ollama rồi thử lại.";
+  },2000);
+};
+// ---- Quiz: 4 lựa chọn, đáp án nhiễu lấy từ thẻ khác cùng môn ----
+let QZ=null;
+const words=s=>s.normalize("NFC").toLowerCase().match(/[\p{L}\d]+/gu)||[];
+const same=(a,b)=>{const x=[...new Set(words(a))],y=[...new Set(words(b))];return !x.length||!y.length||x.every(w=>y.includes(w))||y.every(w=>x.includes(w))};
+function shuffle(a){a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function quizPool(src){const l=lesson();return src==="deep"?ST.concepts.filter(c=>ST.ok.has(c.id)&&!ST.hidden.has(c.id)&&(!l||c.refs[0].id===l.id)):ST.cards.filter(c=>!ST.hidden.has(c.id)&&(!l||lessonIds(l).has(c.id)))}
+const quizAll=src=>src==="deep"?ST.concepts.filter(c=>ST.ok.has(c.id)&&!ST.hidden.has(c.id)):ST.cards.filter(c=>!ST.hidden.has(c.id));
+function choices(c,all,src){
+  const rw=new Set(words(c.ru)),len=vi(c).length,out=[c];
+  const cand=shuffle(all).filter(x=>x.id!==c.id).map(x=>({x,s:(src==="deep"?0:words(x.ru).filter(w=>rw.has(w)).length)-Math.abs(vi(x).length-len)/Math.max(len,vi(x).length)})).sort((a,b)=>b.s-a.s);
+  for(const {x} of cand){if(out.length===4)break;if(!out.some(o=>same(vi(o),vi(x))))out.push(x)}
+  return out.length===4?shuffle(out):null;
+}
+function quizSetup(){
+  QZ=null;const v=quizPool("vocab").length,d=quizPool("deep").length,w=ST.concepts.filter(c=>!ST.ok.has(c.id)&&!ST.hidden.has(c.id)).length;
+  $("stQuiz").innerHTML=`<div class="card"><h3 style="margin-top:0">Chọn bộ câu hỏi</h3><div class="row">
+  <button class="primary" data-start="ru" ${v?"":"disabled"}>Từ vựng Nga → Việt (${v})</button><button class="primary" data-start="vi" ${v?"":"disabled"}>Từ vựng Việt → Nga (${v})</button><button class="primary" data-start="deep" ${d?"":"disabled"}>Khái niệm đã duyệt (${d})</button>
+  <label>Số câu <select id="qzN"><option>10</option><option>20</option><option value="999">tất cả</option></select></label></div>
+  <p class="muted">Từ vựng dùng nghĩa máy viết, trừ thẻ bạn đã ẩn hoặc sửa. Khái niệm chỉ dùng thẻ bạn đã duyệt${w?`, còn ${w} thẻ chờ duyệt`:""}. Cần ít nhất 4 đáp án khác nhau trong môn.</p></div>`;
+}
+function startQuiz(kind,cards){
+  const src=kind==="deep"?"deep":"vocab",all=quizAll(src),n=Number($("qzN")?.value||999);
+  const qs=shuffle(cards||quizPool(src)).map(c=>({c,opts:choices(c,all,src),pick:-1})).filter(q=>q.opts).slice(0,n);
+  if(!qs.length){$("stErr").textContent="Chưa đủ đáp án khác nhau để ra câu hỏi. Cần ít nhất 4 thẻ khác nghĩa trong môn.";return}
+  $("stErr").textContent="";QZ={kind,qs,i:0};drawQuiz();
+}
+function drawQuiz(){
+  const {kind,qs,i}=QZ,right=qs.filter(q=>q.pick>=0&&q.opts[q.pick].id===q.c.id).length;
+  if(i>=qs.length){
+    const miss=qs.filter(q=>q.opts[q.pick].id!==q.c.id);
+    $("stQuiz").innerHTML=`<div class="card quiz"><h3>Đúng ${right}/${qs.length} câu</h3>${miss.map(q=>`<div class="miss"><b lang="ru">${esc(q.c.ru)}</b><br>${esc(vi(q.c))}</div>`).join("")}<div class="row" style="margin-top:16px">${miss.length?'<button class="primary" data-again>Làm lại câu sai</button>':""}<button data-setup>Chọn bộ khác</button></div></div>`;return}
+  const q=qs[i],done=q.pick>=0,ask=kind==="vi"?vi(q.c):q.c.ru,r=q.c.refs[0];
+  $("stQuiz").innerHTML=`<div class="meter"><i style="width:${i/qs.length*100}%"></i></div><div class="fcinfo"><span>Câu ${i+1}/${qs.length}</span><span>Đúng ${right}</span></div>
+  <div class="card quiz" style="margin-top:14px"><h3 lang="${kind==="vi"?"vi":"ru"}">${esc(ask)}</h3>${kind==="deep"&&q.c.q_vi?`<p class="muted">${esc(q.c.q_vi)}</p>`:""}
+  ${q.opts.map((o,k)=>`<button class="opt${done?(o.id===q.c.id?" good":k===q.pick?" bad":""):""}" data-opt="${k}" ${done?"disabled":""}><i>${k+1}</i><span>${esc(kind==="vi"?o.ru:vi(o))}</span></button>`).join("")}
+  ${done?`<p role="status">${q.opts[q.pick].id===q.c.id?"✓ Đúng.":"✗ Chưa đúng. Đáp án đúng được tô xanh."} ${kind!=="deep"&&q.c.more&&!ST.progress.fixes[q.c.id]?esc(q.c.more):""}</p>${q.c.quote?`<p class="muted" lang="ru">«${esc(q.c.quote)}»</p>`:""}<div class="row"><button class="primary" data-next>${i+1<qs.length?"Câu sau →":"Xem kết quả"}</button><button data-log="${esc(r.doc)}" data-subject="${esc(ST.subject)}" data-at="${Number(r.start)}">Lời giảng ${fmt(r.start)}</button><button data-wrong>Đáp án máy sai: ẩn thẻ</button></div>`:""}</div>`;
+}
+$("stQuiz").onclick=async e=>{
+  const b=e.target.closest("button");if(!b)return;const d=b.dataset;
+  if(d.start)startQuiz(d.start);else if("setup" in d)quizSetup();
+  else if("again" in d)startQuiz(QZ.kind,QZ.qs.filter(q=>q.opts[q.pick].id!==q.c.id).map(q=>q.c));
+  else if(d.opt!=null&&QZ){QZ.qs[QZ.i].pick=Number(d.opt);drawQuiz()}
+  else if("next" in d&&QZ){QZ.i++;drawQuiz()}
+  else if("wrong" in d&&QZ){const z=QZ;if(await mark(z.qs[z.i].c.id,"hide")&&QZ===z){z.qs.splice(z.i,1);if(z.qs.length)drawQuiz();else quizSetup()}}
+};
+document.addEventListener("keydown",e=>{
+  if($("paneStudy").hidden||stView!=="quiz"||!QZ||QZ.i>=QZ.qs.length||e.ctrlKey||e.altKey||e.metaKey||e.target.closest("input,select,textarea,dialog"))return;
+  const q=QZ.qs[QZ.i];
+  if(q.pick<0&&"1234".includes(e.key)&&e.key){q.pick=Number(e.key)-1;drawQuiz()}
+  else if(q.pick>=0&&e.key==="Enter"&&!e.target.closest("button")){QZ.i++;drawQuiz()}
+});
 async function mark(id,action,vi){
   $("stErr").textContent="";
   try{const r=await fetch("/api/study/mark",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,action,vi:vi||""})});const j=await r.json();
     if(!r.ok){$("stErr").textContent=j.error||"Không lưu được.";return false}
-    ST.progress=j;ST.known=new Set(j.known);ST.hidden=new Set(j.hidden);return true;
+    ST.progress=j;ST.known=new Set(j.known);ST.hidden=new Set(j.hidden);ST.ok=new Set(j.approved);return true;
   }catch(e){$("stErr").textContent="Không lưu được: mất kết nối hoặc phiên đã hết hạn.";return false}
 }
 const go=n=>{if(deck.length){pos=(pos+n+deck.length)%deck.length;flipped=edit=false;drawCard()}};
@@ -1693,13 +1794,14 @@ async function know(){const c=deck[pos];if(c&&await mark(c.id,ST.known.has(c.id)
 $("fcBox").onclick=async e=>{
   const c=deck[pos],id=e.target.closest("button")?.id;if(!c||!id)return;
   if(id==="fcCard"||id==="fcFlip")flip();else if(id==="fcPrev")go(-1);else if(id==="fcNext")go(1);else if(id==="fcKnow")know();
+  else if(id==="fcOk"){if(await mark(c.id,ST.ok.has(c.id)?"unapprove":"approve"))drawCard()}
   else if(id==="fcEdit"){edit=!edit;drawCard()}
   else if(id==="fcSave"){const v=$("fcVi").value;if(await mark(c.id,"fix",v)){edit=false;flipped=true;drawCard()}}
   else if(id==="fcReset"){if(await mark(c.id,"fix","")){edit=false;drawCard()}}
   else if(id==="fcHide"&&await mark(c.id,"hide")){deck.splice(pos,1);if(pos>=deck.length)pos=0;flipped=edit=false;drawCard()}
 };
 document.addEventListener("keydown",e=>{
-  if($("paneStudy").hidden||stView!=="cards"||!ST||e.ctrlKey||e.altKey||e.metaKey||e.target.closest("input,select,textarea,dialog"))return;
+  if($("paneStudy").hidden||(stView!=="cards"&&stView!=="deep")||!ST||e.ctrlKey||e.altKey||e.metaKey||e.target.closest("input,select,textarea,dialog"))return;
   const f={ArrowLeft:()=>go(-1),ArrowRight:()=>go(1)," ":flip,k:know,K:know}[e.key];
   if(f&&!(e.key===" "&&e.target.closest("button")&&e.target.id!=="fcCard")){e.preventDefault();f()}
 });
@@ -1709,7 +1811,7 @@ function drawList(){
 }
 $("stList").onclick=async e=>{const id=e.target.dataset.vis;if(id&&await mark(id,ST.hidden.has(id)?"show":"hide"))drawList()};
 $("stView").onclick=e=>{const v=e.target.dataset.v;if(v&&ST){stView=v;only=null;drawStudy()}};
-$("stSubj").onchange=()=>{$("stLesson").value="";loadStudy()};
+$("stSubj").onchange=()=>{$("stLesson").value="";QZ=null;loadStudy()};
 $("stLesson").onchange=()=>{only=null;drawStudy()};
 $("stMap").onclick=e=>{
   const o=e.target.dataset.open,n=e.target.dataset.learn;

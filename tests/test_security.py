@@ -131,7 +131,8 @@ class Cases(unittest.TestCase):
 
     def test_study_tab(self):
         self.assertIn('id="paneStudy" hidden', app.PAGE)
-        for x in ("esc(c.ru)", "esc(vi(c))", "esc(c.more)", "esc(s.title)", "esc(x.overview"):
+        for x in ("esc(c.ru)", "esc(vi(c))", "esc(c.more)", "esc(s.title)", "esc(x.overview",
+                  "esc(c.quote)", "esc(q.c.quote)", "esc(ask)", "esc(q.c.more)"):
             self.assertIn(x, app.PAGE)
         markup = app.PAGE.split("<script>", 1)[0]
         ids = re.findall(r' id="([^"]+)"', markup)

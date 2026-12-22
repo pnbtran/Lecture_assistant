@@ -1,9 +1,12 @@
 """Tab Ôn tập: gom từ vựng, sơ đồ tư duy và lưu tiến độ. Dữ liệu giả, thư mục tạm."""
 import json
 import unittest
+from unittest.mock import patch
 
 import _helpers
+import rag
 import study
+import transcript
 
 A, B = "динамика/27.11 динамика/27.11 динамика", "динамика/04.12 динамика/04.12 динамика"
 
@@ -44,7 +47,7 @@ class TestStudy(unittest.TestCase):
         self.assertEqual(d["lessons"][0]["sections"][0]["points"], ["ý ω"])
 
     def test_no_summary_no_lesson(self):
-        self.assertEqual(study.build(self.data, "стромех"), {"subject": "стромех", "lessons": [], "cards": []})
+        self.assertEqual(study.build(self.data, "стромех"), {"subject": "стромех", "lessons": [], "cards": [], "concepts": []})
         self.assertEqual(study.subjects(self.data), ["динамика", "стромех"])
 
     def test_short(self):
@@ -57,13 +60,62 @@ class TestStudy(unittest.TestCase):
         self.assertEqual(study.mark(self.data, cid, "known")["known"], [cid])
         study.mark(self.data, cid, "hide")
         study.mark(self.data, cid, "fix", "  nghĩa   đúng ")
-        self.assertEqual(study.progress(self.data), {"known": [cid], "hidden": [cid], "fixes": {cid: "nghĩa đúng"}})
+        self.assertEqual(study.progress(self.data), {"known": [cid], "hidden": [cid], "approved": [], "fixes": {cid: "nghĩa đúng"}})
         for a in ("unknown", "show", "fix"):
             study.mark(self.data, cid, a)
-        self.assertEqual(study.progress(self.data), {"known": [], "hidden": [], "fixes": {}})
-        for bad in (("../x", "known", ""), (cid, "xoá", ""), (None, "known", ""), (cid, "fix", "x" * 301), (cid, "fix", 5)):
+        self.assertEqual(study.progress(self.data), {"known": [], "hidden": [], "approved": [], "fixes": {}})
+        for bad in (("../x", "known", ""), (cid, "xoá", ""), (None, "known", ""), (cid, "fix", "x" * 2001), (cid, "fix", 5)):
             with self.assertRaises(TypeError):
                 study.mark(self.data, *bad)
+
+    def test_old_progress_file_still_read(self):
+        p = self.data / "study" / "progress.json"
+        p.parent.mkdir()
+        p.write_text('{"known": [], "hidden": [], "fixes": {}}', "utf-8")
+        self.assertEqual(study.mark(self.data, "0" * 16, "approve")["approved"], ["0" * 16])
+        self.assertEqual(study.mark(self.data, "0" * 16, "unapprove")["approved"], [])
+
+    def long_lecture(self):
+        seg = self.data / "lecture_out" / (A + ".segments.jsonl")
+        text = "Собственная частота балки определяется из условия синус равен нулю, отсюда находим число полуволн. "
+        seg.write_text("".join(json.dumps({"start": i * 400.0, "end": i * 400.0 + 60, "text": f"Часть {i}. " + text * 8},
+                                          ensure_ascii=False) + "\n" for i in range(3)), "utf-8")
+        _helpers.install_fakes(self.addCleanup)
+        transcript._CACHE.clear()
+        return seg, "Собственная частота балки определяется из условия синус равен нулю"
+
+    def test_concepts_need_real_quote(self):
+        seg, quote = self.long_lecture()
+        before, n = seg.read_bytes(), iter(range(99))
+
+        def fake(prompt, **kw):
+            i = next(n)
+            tail = ["балка", "резонанс", "жёсткость"][i % 3] * 6
+            return json.dumps({"cards": [
+                {"q_ru": f"Вопрос {tail}?", "q_vi": "hỏi", "a_vi": f"Đáp {i} $\\omega$", "quote": quote},
+                {"q_ru": f"Выдумка {i}", "a_vi": "bịa", "quote": "этих слов в лекции никогда не было совсем"}]}, ensure_ascii=False)
+        with patch.object(rag, "ollama_generate", side_effect=fake) as g:
+            r = study.generate(self.data, A)
+            self.assertEqual((r["cards"], r["failed"], g.call_count), (r["parts"], 0, r["parts"]))
+            study.generate(self.data, A)
+            self.assertEqual(g.call_count, r["parts"])                 # làm rồi thì không gọi model nữa
+        d = study.build(self.data, "динамика")
+        self.assertEqual(len(d["concepts"]), r["parts"])
+        self.assertTrue(all(c["quote"] == quote and "ω" in c["vi"] for c in d["concepts"]))
+        self.assertEqual(sorted(str(x["concepts"]) for x in d["lessons"]), sorted([str(r["parts"]), "None"]))
+        self.assertEqual(seg.read_bytes(), before)
+
+    def test_concepts_model_failure_not_recorded_as_done(self):
+        self.long_lecture()
+        with patch.object(rag, "ollama_generate", side_effect=RuntimeError("lỗi")):
+            r = study.generate(self.data, A)
+        self.assertEqual((r["cards"], r["failed"]), (0, r["parts"]))
+        self.assertIsNone(study.concepts(self.data, A, "x"))
+
+    def test_concepts_short_or_unknown_lesson(self):
+        self.assertEqual(study.generate(self.data, A)["parts"], 0)
+        with self.assertRaises(ValueError):
+            study.generate(self.data, "../x")
 
     def test_corrupt_progress_kept(self):
         p = self.data / "study" / "progress.json"

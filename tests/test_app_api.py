@@ -91,6 +91,8 @@ class TestAppApi(unittest.TestCase):
         st, d = self.req("GET", "/api/study?subject=" + urllib.parse.quote("không có"))
         self.assertEqual((st, d["subject"], d["error"]), (200, "динамика", ""))
         self.assertNotIn(str(self.data), json.dumps(d, ensure_ascii=False))
+        self.assertEqual(self.req("POST", "/api/study/generate", {"id": "../x"})[0], 404)
+        self.assertEqual(self.req("POST", "/api/study/generate", {})[0], 404)
         cid = "0123456789abcdef"
         self.assertEqual(self.req("POST", "/api/study/mark", {"id": cid, "action": "known"})[1]["known"], [cid])
         for body in ({}, {"id": "../x", "action": "known"}, {"id": cid, "action": "rm"}, {"id": cid, "action": "fix", "vi": 1}):

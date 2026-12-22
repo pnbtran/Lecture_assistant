@@ -1,10 +1,12 @@
 """
-study.py — dữ liệu cho tab Ôn tập: từ vựng Nga–Việt và sơ đồ tư duy, gom từ tóm tắt máy của các bài giảng.
+study.py — dữ liệu cho tab Ôn tập: từ vựng Nga–Việt, sơ đồ tư duy, thẻ khái niệm và quiz.
 
   Nguồn   : data\\lecture_out\\<môn>\\<bài>\\<bài>.summary.json (chỉ đọc)
-  Tiến độ : data\\study\\progress.json — thẻ đã thuộc, thẻ đã ẩn, nghĩa bạn tự sửa.
+  Khái niệm: data\\study\\concepts\\*.json — câu hỏi–đáp do Ollama trên máy viết từ lời giảng (exam.gen_cards);
+             câu nào không dẫn được nguyên văn lời giảng thì bị bỏ. Không cần chỉ mục.
+  Tiến độ : data\\study\\progress.json — thẻ đã thuộc, đã duyệt, đã ẩn, nội dung bạn tự sửa.
 
-Không gọi model, không dùng mạng. Nghĩa do máy viết nên có thể sai: người dùng sửa hoặc ẩn từng thẻ.
+Không dùng mạng ngoài. Nội dung do máy viết nên có thể sai: chỉ thẻ khái niệm bạn đã duyệt mới vào quiz.
 """
 from __future__ import annotations
 
@@ -16,12 +18,16 @@ import threading
 from collections import Counter
 from pathlib import Path
 
+import exam
+import lecture_tool as lt
 import rag
 import transcript
 
 _LOCK = threading.Lock()
 ID_RE = re.compile(r"[0-9a-f]{16}")
-ACTIONS = {"known", "unknown", "hide", "show", "fix"}
+ACTIONS = {"known", "unknown", "hide", "show", "approve", "unapprove", "fix"}
+MAX_FIX = 2000
+GEN = {"id": "", "cards": 0, "failed": 0, "parts": 0}
 
 
 def _path(data: Path) -> Path:
@@ -32,10 +38,10 @@ def _read(data: Path) -> dict:
     """Tệp hỏng -> ValueError, để không ghi đè mất tiến độ cũ."""
     p = _path(data)
     if not p.exists():
-        return {"known": [], "hidden": [], "fixes": {}}
+        return {"known": [], "hidden": [], "approved": [], "fixes": {}}
     d = json.loads(p.read_text("utf-8"))
     if not (isinstance(d, dict) and isinstance(d.get("known"), list) and isinstance(d.get("hidden"), list)
-            and isinstance(d.get("fixes"), dict)):
+            and isinstance(d.get("fixes"), dict) and isinstance(d.setdefault("approved", []), list)):
         raise ValueError("Tệp tiến độ hỏng")
     return d
 
@@ -49,18 +55,19 @@ def mark(data: Path, cid: str, action: str, vi: str = "") -> dict:
     if not isinstance(cid, str) or not ID_RE.fullmatch(cid) or action not in ACTIONS or not isinstance(vi, str):
         raise TypeError("Yêu cầu không hợp lệ")
     vi = re.sub(r"\s+", " ", vi).strip()
-    if len(vi) > 300:
-        raise TypeError("Nghĩa quá dài (tối đa 300 ký tự)")
+    if len(vi) > MAX_FIX:
+        raise TypeError(f"Nội dung quá dài (tối đa {MAX_FIX} ký tự)")
     with _LOCK:
         d = _read(data)
-        known, hidden = set(d["known"]), set(d["hidden"])
+        known, hidden, ok = set(d["known"]), set(d["hidden"]), set(d["approved"])
         if action == "fix":                         # nghĩa trống = bỏ bản sửa, dùng lại nghĩa máy viết
             d["fixes"].pop(cid, None)
             if vi:
                 d["fixes"][cid] = vi
         else:
-            {"known": known.add, "unknown": known.discard, "hide": hidden.add, "show": hidden.discard}[action](cid)
-        d.update(known=sorted(known), hidden=sorted(hidden))
+            {"known": known.add, "unknown": known.discard, "hide": hidden.add, "show": hidden.discard,
+             "approve": ok.add, "unapprove": ok.discard}[action](cid)
+        d.update(known=sorted(known), hidden=sorted(hidden), approved=sorted(ok))
         p = _path(data)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + ".tmp")
@@ -84,8 +91,55 @@ def subjects(data: Path) -> list[str]:
     return sorted({x["subject"] for x in transcript.lessons(data)})
 
 
+def _concept_path(data: Path, lesson: str) -> Path:
+    return data / "study" / "concepts" / (hashlib.sha256(lesson.encode("utf-8")).hexdigest()[:24] + ".json")
+
+
+def concepts(data: Path, key: str, doc: str) -> list[dict] | None:
+    """Thẻ khái niệm đã tạo của một bài; None = chưa tạo (hoặc tệp hỏng: tạo lại được)."""
+    try:
+        d = json.loads(_concept_path(data, key).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    out = []
+    for c in d.get("cards") or [] if isinstance(d, dict) and d.get("id") == key else []:
+        cid = hashlib.sha256(f"{key}|{c['q_ru']}|{c['a_vi']}".encode("utf-8")).hexdigest()[:16]
+        out.append({"id": cid, "ru": transcript.plain_math(c["q_ru"]), "q_vi": transcript.plain_math(c.get("q_vi", "")),
+                    "vi": transcript.plain_math(c["a_vi"]), "more": "", "quote": c.get("quote", ""),
+                    "refs": [{"id": key, "doc": doc, "start": c["t"]}]})
+    return out
+
+
+def generate(data: Path, key: str, per: int = 2) -> dict:
+    """Tạo thẻ khái niệm cho MỘT bài bằng Ollama. Phần đã làm được nhớ trong .cache.json, lần sau chỉ làm phần thiếu."""
+    p = transcript._files(data).get(key)
+    if not p:
+        raise ValueError("Không có bài này")
+    subject = transcript._subject(key)
+    chunks = rag.chunks_from_lecture(p, data=data, subject=subject)
+    parts = [w for w in exam.windows(chunks) if len(w["text"]) >= 600]
+    GEN.update(id=key, cards=0, failed=0, parts=len(parts))
+    if not parts:
+        return dict(GEN)
+    rag.check_ollama()
+    out = _concept_path(data, key)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cache_p = out.with_name(out.stem + ".cache.json")
+    try:
+        cache = json.loads(cache_p.read_text("utf-8"))
+        cache = cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        cache = {}
+    cards = exam.gen_cards(lt.subject_name(subject, data), chunks, per, cache, cache_p)
+    failed = sum(exam.window_id(w, per) not in cache for w in parts)      # phần lỗi không được nhớ: lần sau làm lại
+    GEN.update(cards=len(cards), failed=failed)
+    if cards or not failed:
+        exam._save(out, {"id": key, "cards": cards})
+    return dict(GEN)
+
+
 def build(data: Path, subject: str) -> dict:
-    lessons, found = [], {}
+    lessons, found, deep = [], {}, []
     for x in transcript.lessons(data):
         if x["subject"] != subject:
             continue
@@ -111,7 +165,10 @@ def build(data: Path, subject: str) -> dict:
                 if cid not in ids:
                     ids.append(cid)
             secs.append({"start": sec["start"], "title": sec["title"], "points": sec["points"], "terms": ids})
+        cc = concepts(data, x["id"], x["doc"])
+        deep += cc or []
         lessons.append({"id": x["id"], "doc": x["doc"], "date": x["date"], "overview": s["overview"],
+                        "concepts": None if cc is None else len(cc),
                         "takeaways": s["takeaways"], "sections": secs})
     cards = []
     for cid, c in found.items():
@@ -123,4 +180,4 @@ def build(data: Path, subject: str) -> dict:
         cards.append({"id": cid, "ru": ru, "vi": vi, "more": more if more.lower().strip(" .") != vi.lower() else "",
                       "refs": c["refs"]})
     cards.sort(key=lambda c: (-len(c["refs"]), c["ru"]))
-    return {"subject": subject, "lessons": lessons, "cards": cards}
+    return {"subject": subject, "lessons": lessons, "cards": cards, "concepts": deep}
