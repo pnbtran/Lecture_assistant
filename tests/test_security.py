@@ -109,6 +109,30 @@ class Cases(unittest.TestCase):
         self.assertTrue(all(c.kwargs["local_files_only"] for c in model.call_args_list))
         self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
 
+    def test_workspace_controls(self):
+        markup = app.PAGE.split("<script>", 1)[0]
+        ids = re.findall(r' id="([^"]+)"', markup)
+        self.assertEqual(len(ids), len(set(ids)))
+        for key in ("q", "ask", "subj", "lang", "refine", "doc", "dfrom", "dto", "kind",
+                    "save", "check", "strict", "second", "tabAsk", "tabTasks", "btnIndex",
+                    "firstIndex", "btnProc", "btnExam", "clOpen", "clSend"):
+            self.assertIn(key, ids)
+        self.assertIn('id="welcome" hidden', markup)
+        self.assertIn('id="save">', markup)
+        self.assertIn('id="check" checked', markup)
+        self.assertIn('id="clSend" class="primary" hidden disabled', markup)
+
+    def test_citation_reader(self):
+        markup = app.PAGE.split("<script>", 1)[0]
+        for key in ("sourceTabs", "evidence", "toAnswer", "rewind", "replay", "forward",
+                    "rate", "closeAudio", "newQuestion"):
+            self.assertIn('id="' + key + '"', markup)
+        self.assertIn('id="reader" hidden', markup)
+        self.assertIn('id="audio" controls preload="none"', markup)
+        self.assertNotIn("autoplay", markup.lower())
+        self.assertIn("esc(x.text)", app.PAGE)
+        self.assertIn("esc(answerQuestion)", app.PAGE)
+
     def test_launchers(self):
         for f in ROOT.glob("*.bat"):
             s = f.read_text(encoding="utf-8")
