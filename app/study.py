@@ -84,6 +84,8 @@ def _key(term: str) -> str:
 def _short(explain: str) -> str:
     """'tần số riêng (tần số tự nhiên…)' -> 'tần số riêng'. Câu định nghĩa dài -> ''."""
     s = re.split(r"\s*[(;:]|\s+là\s|\s+—\s", explain, maxsplit=1)[0].strip(" .,-")
+    if "$" in s:                                    # không cắt ngang công thức
+        return ""
     return s[:1].lower() + s[1:] if 1 < len(s) <= 60 and not s[1:2].isupper() else s if 1 < len(s) <= 60 else ""
 
 
@@ -109,8 +111,8 @@ def concepts(data: Path, key: str, doc: str) -> list[dict] | None:
                 or not transcript.is_time(c.get("t")):
             continue
         cid = hashlib.sha256(f"{key}|{c['q_ru']}|{c['a_vi']}".encode("utf-8")).hexdigest()[:16]
-        out.append({"id": cid, "ru": transcript.plain_math(c["q_ru"]), "q_vi": transcript.plain_math(str(c.get("q_vi") or "")),
-                    "vi": transcript.plain_math(c["a_vi"]), "more": "", "quote": str(c.get("quote") or ""),
+        out.append({"id": cid, "ru": lt.mend_tex(c["q_ru"]), "q_vi": lt.mend_tex(str(c.get("q_vi") or "")),
+                    "vi": lt.mend_tex(c["a_vi"]), "more": "", "quote": str(c.get("quote") or ""),
                     "refs": [{"id": key, "doc": doc, "start": c["t"]}]})
     return out
 

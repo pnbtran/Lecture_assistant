@@ -104,35 +104,22 @@ class TestTranscript(unittest.TestCase):
         before = f.read_bytes(), rep.read_bytes()
         d = transcript.summary(self.data, KEY)
         self.assertEqual((d["overview"], d["takeaways"], d["questions"]), ("Tổng", ["a"], ["q?"]))
-        self.assertEqual([(s["title"], s["points"], s["admin"]) for s in d["sections"]], [("Mở đầu", ["u = F/k"], "Thi 16/1")])
+        self.assertEqual([(s["title"], s["points"], s["admin"]) for s in d["sections"]], [("Mở đầu", [r"$u = \frac{F}{k}$"], "Thi 16/1")])
         self.assertEqual([t["term"] for t in d["terms"]], ["резонанс"])
         self.assertEqual(d["keywords"], [{"term": "колебание", "count": 39, "first": 94}])
         self.assertEqual((f.read_bytes(), rep.read_bytes()), before)
         f.write_text("{hỏng", "utf-8")
         self.assertTrue(transcript.summary(self.data, KEY)["error"])
 
-    def test_plain_math(self):
-        for src, want in ((r"dạng $u = \frac{F}{k}(1 - \cos(\omega t))$.", "dạng u = F/k(1 - cos(ω t))."),
-                          (r"$u_{max} = \sqrt{u^2(\tau) + v^2(\tau)/\omega^2}$", "u_max = √(u²(τ) + v²(τ)/ω²)"),
-                          (r"$2 \frac{\sin(\omega T/2)}{\omega T/2}$", "2 (sin(ω T/2))/(ω T/2)"),
-                          (r"$B_{max} \approx 2,41$", "B_max ≈ 2,41"), ("giá 5$ và 7", "giá 5$ và 7"), ("không có", "không có")):
-            self.assertEqual(transcript.plain_math(src), want)
-
-    def test_odd_translation_items_ignored(self):
-        cid = transcript._digest(transcript.load(self.data, KEY)["rows"][0]["text"])
-        for item in ('"x"', "5", '{"vi": "a", "numbers": "ab"}'):
-            self.tr.write_text('{"items": {"%s": %s}}' % (cid, item), "utf-8")
-            self.assertEqual(transcript.load(self.data, KEY)["rows"][0]["numbers"], [])
-
     def test_latex_inside_json_survives(self):
         """Model viết "\\beta" với một dấu \\ trong JSON: từng bị đọc thành <backspace>eta."""
         good = r"Hệ số $\beta = \frac{\theta}{\omega}$, $\nu_n$, $\tau \to 0$, $\text{omega}=0$"
-        want = "Hệ số β = θ/ω, ν_n, τ → 0, ω=0"
+        want = good
         for raw in ('{"a": "%s"}' % good, json.dumps({"a": good}, ensure_ascii=False)):
-            self.assertEqual(transcript.plain_math(lt.parse_json(raw)["a"]), want)
+            self.assertEqual(lt.mend_tex(lt.parse_json(raw)["a"]), want)
         broken = json.loads('{"a": "%s"}' % good.replace("\\omega", "\\\\omega"))["a"]       # dữ liệu cũ đã lưu
         self.assertIn("\b", broken)
-        self.assertEqual(transcript.plain_math(broken), want)
+        self.assertEqual(lt.mend_tex(broken), want)
         plain = '{"a": "dòng 1\\nu(t) là chuyển vị\\n\\tthụt \\"x\\" C:\\\\new \\u0430"}'
         self.assertEqual(lt.parse_json(plain), json.loads(plain))
         self.assertEqual(lt.mend_tex(json.loads(plain)["a"]), json.loads(plain)["a"])

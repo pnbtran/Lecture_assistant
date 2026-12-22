@@ -44,7 +44,7 @@ class TestStudy(unittest.TestCase):
         ids = {c["id"] for c in d["cards"]}
         self.assertTrue(all(study.ID_RE.fullmatch(i) for i in ids))
         self.assertIn(freq["id"], d["lessons"][0]["sections"][0]["terms"] + d["lessons"][1]["sections"][1]["terms"])
-        self.assertEqual(d["lessons"][0]["sections"][0]["points"], ["ý ω"])
+        self.assertEqual(d["lessons"][0]["sections"][0]["points"], ["ý $\\omega$"])
 
     def test_no_summary_no_lesson(self):
         self.assertEqual(study.build(self.data, "стромех"), {"subject": "стромех", "lessons": [], "cards": [], "concepts": []})
@@ -52,7 +52,7 @@ class TestStudy(unittest.TestCase):
 
     def test_short(self):
         for src, want in (("tần số riêng (natural)", "tần số riêng"), ("Bậc tự do là số biến độc lập", "bậc tự do"),
-                          ("x" * 80, ""), ("SCAD (phần mềm)", "SCAD"), ("", "")):
+                          ("x" * 80, ""), ("SCAD (phần mềm)", "SCAD"), (r"hàm $\\sin(x)$ tuần hoàn", ""), ("", "")):
             self.assertEqual(study._short(src), want)
 
     def test_mark(self):
@@ -101,7 +101,7 @@ class TestStudy(unittest.TestCase):
             self.assertEqual(g.call_count, r["parts"])                 # làm rồi thì không gọi model nữa
         d = study.build(self.data, "динамика")
         self.assertEqual(len(d["concepts"]), r["parts"])
-        self.assertTrue(all(c["quote"] == quote and "ω" in c["vi"] for c in d["concepts"]))
+        self.assertTrue(all(c["quote"] == quote and "$\\omega$" in c["vi"] for c in d["concepts"]))
         self.assertEqual(sorted(str(x["concepts"]) for x in d["lessons"]), sorted([str(r["parts"]), "None"]))
         self.assertEqual(seg.read_bytes(), before)
 

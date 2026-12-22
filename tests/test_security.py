@@ -138,6 +138,16 @@ class Cases(unittest.TestCase):
         ids = re.findall(r' id="([^"]+)"', markup)
         self.assertEqual(len(ids), len(set(ids)))
 
+    def test_math_is_local_and_safe(self):
+        """Công thức vẽ bằng MathML của trình duyệt: không thư viện, không mạng, không chèn HTML."""
+        js = app.PAGE.split("// ---- Công thức LaTeX -> MathML", 1)[1].split("// ---- Ôn tập", 1)[0]
+        for bad in ("innerHTML", "insertAdjacentHTML", "outerHTML", "fetch(", "eval(", "import("):
+            self.assertNotIn(bad, js)
+        self.assertEqual(js.count("http"), 1)                       # chỉ có tên không gian MathML
+        self.assertIn('const MNS="http://www.w3.org/1998/Math/MathML"', js)
+        self.assertIn("textContent", js)
+        self.assertIn("script,style,textarea,input", js)            # không đụng ô nhập
+
     def test_lecture_log(self):
         markup = app.PAGE.split("<script>", 1)[0]
         for key in ("tabLog", "logPick", "logMode", "logClock", "logFollow", "logFind", "logGo", "logRows"):

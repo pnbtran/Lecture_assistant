@@ -148,39 +148,6 @@ def load(data: Path, key: str) -> dict | None:
             "duration": m.get("duration"), "rows": rows, "done": sum(bool(r["vi"]) for r in rows), "error": error}
 
 
-_TEX = {"cdot": "·", "times": "×", "approx": "≈", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "infty": "∞",
-        "to": "→", "rightarrow": "→", "pm": "±", "int": "∫", "sum": "∑", "partial": "∂", "quad": " ", "left": "", "right": "",
-        "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "Delta": "Δ", "epsilon": "ε", "varepsilon": "ε", "theta": "θ",
-        "lambda": "λ", "mu": "μ", "xi": "ξ", "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ", "phi": "φ", "varphi": "φ",
-        "omega": "ω", "Omega": "Ω", "nu": "ν", "eta": "η", "zeta": "ζ", "psi": "ψ", "ne": "≠"}
-_SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
-
-
-def plain_math(text: str) -> str:
-    """$\\frac{F}{k}$ -> F/k: công thức LaTeX đọc được dạng chữ, không cần thư viện ngoài. Chữ ngoài $…$ giữ nguyên."""
-    def wrap(x):
-        x = x.strip()
-        return x if re.fullmatch(r"[\w.\\]+|√\([^()]*\)", x) else f"({x})"
-
-    def one(m):
-        s = m.group(1)
-        for _ in range(8):                                  # gỡ từ ngoặc trong cùng ra ngoài
-            old = s
-            s = re.sub(r"\\sqrt\s*\{([^{}]*)\}", lambda k: f"√({k[1]})", s)
-            s = re.sub(r"\\(?:text|mathrm|operatorname)\s*\{([^{}]*)\}", lambda k: _TEX.get(k[1].strip(), k[1]), s)
-            s = re.sub(r"\\dot\s*\{([^{}]*)\}", "\\1\u0307", s)
-            s = re.sub(r"_\{([^{}]*)\}", r"_\1", s)
-            s = re.sub(r"\^\{(\d+)\}", r"^\1", s)
-            s = re.sub(r"\^\{([^{}]*)\}", r"^(\1)", s)
-            s = re.sub(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", lambda k: f"{wrap(k[1])}/{wrap(k[2])}", s)
-            if s == old:
-                break
-        s = re.sub(r"\^(\d+)", lambda k: k[1].translate(_SUP), s)
-        s = re.sub(r"\\([A-Za-z]+)", lambda k: _TEX.get(k[1], k[1]), s)
-        return re.sub(r"\s+", " ", s.replace("\\,", " ").replace("\\", "")).strip()
-    return re.sub(r"\$([^$\n]{1,400})\$", one, lt.mend_tex(text))
-
-
 _KW = re.compile(r"^\| (.+?) \| (\d+) \| (\d+):(\d\d):(\d\d) \|$", re.M)
 
 
@@ -197,7 +164,7 @@ def summary(data: Path, key: str) -> dict | None:
         return {"exists": False, "error": "Không đọc được tệp tóm tắt."}
     if not isinstance(d, dict):
         return {"exists": False, "error": "Không đọc được tệp tóm tắt."}
-    txt = lambda v: plain_math(str(v or "").strip())
+    txt = lambda v: lt.mend_tex(str(v or "")).strip()
     items = lambda v: [t for t in map(txt, v if isinstance(v, list) else []) if t]
     sections, terms, seen = [], [], set()
     for s in d["sections"] if isinstance(d.get("sections"), list) else []:
