@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import _helpers
+import lecture_tool as lt
 import rag
 import transcript
 
@@ -122,6 +123,19 @@ class TestTranscript(unittest.TestCase):
         for item in ('"x"', "5", '{"vi": "a", "numbers": "ab"}'):
             self.tr.write_text('{"items": {"%s": %s}}' % (cid, item), "utf-8")
             self.assertEqual(transcript.load(self.data, KEY)["rows"][0]["numbers"], [])
+
+    def test_latex_inside_json_survives(self):
+        """Model viết "\\beta" với một dấu \\ trong JSON: từng bị đọc thành <backspace>eta."""
+        good = r"Hệ số $\beta = \frac{\theta}{\omega}$, $\nu_n$, $\tau \to 0$, $\text{omega}=0$"
+        want = "Hệ số β = θ/ω, ν_n, τ → 0, ω=0"
+        for raw in ('{"a": "%s"}' % good, json.dumps({"a": good}, ensure_ascii=False)):
+            self.assertEqual(transcript.plain_math(lt.parse_json(raw)["a"]), want)
+        broken = json.loads('{"a": "%s"}' % good.replace("\\omega", "\\\\omega"))["a"]       # dữ liệu cũ đã lưu
+        self.assertIn("\b", broken)
+        self.assertEqual(transcript.plain_math(broken), want)
+        plain = '{"a": "dòng 1\\nu(t) là chuyển vị\\n\\tthụt \\"x\\" C:\\\\new \\u0430"}'
+        self.assertEqual(lt.parse_json(plain), json.loads(plain))
+        self.assertEqual(lt.mend_tex(json.loads(plain)["a"]), json.loads(plain)["a"])
 
     def test_missing_numbers(self):
         self.assertEqual(transcript.missing_numbers("задание 3,7 и 15 января", "bài 3.7 ngày 15 tháng 1"), [])

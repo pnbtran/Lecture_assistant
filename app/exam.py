@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lecture_tool as lt  # noqa: E402
 import rag  # noqa: E402
 
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 CARD_PROMPT = """\
 You prepare exam review cards for a Vietnamese master's student from a Russian university lecture on "{subject}".
 Below is a TRANSCRIPT fragment (automatic speech recognition — it contains recognition errors) of the lecture
@@ -49,8 +49,10 @@ homework, attendance, jokes). If the fragment has no teachable content, return {
 For each card:
 - "q_ru": the question in Russian, as it would be written in an exam ticket (вопрос билета);
 - "q_vi": the same question in Vietnamese;
-- "a_vi": the answer in 2-5 sentences in Vietnamese, using ONLY this fragment; keep key Russian terms in parentheses;
-  formulas in LaTeX between $…$; interpret obvious recognition errors sensibly;
+- "a_vi": the answer in 2-5 sentences in Vietnamese, using ONLY this fragment; key Russian terms in
+  parentheses in CYRILLIC letters, never transliterated; interpret obvious recognition errors silently, do not mention them;
+  write a formula (LaTeX between $…$) ONLY if the lecturer states it completely, otherwise describe the result in words;
+  in dictated formulas "X на Y" means X divided by Y; never contradict the quote; use the lecturer's own symbols;
 - "quote": 8-30 consecutive words copied EXACTLY from the transcript (keep its recognition errors) that support the answer.
 Return ONLY JSON: {{"cards": [{{"q_ru": "...", "q_vi": "...", "a_vi": "...", "quote": "..."}}]}}
 

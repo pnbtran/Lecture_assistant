@@ -152,7 +152,7 @@ _TEX = {"cdot": "·", "times": "×", "approx": "≈", "leq": "≤", "le": "≤",
         "to": "→", "rightarrow": "→", "pm": "±", "int": "∫", "sum": "∑", "partial": "∂", "quad": " ", "left": "", "right": "",
         "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "Delta": "Δ", "epsilon": "ε", "varepsilon": "ε", "theta": "θ",
         "lambda": "λ", "mu": "μ", "xi": "ξ", "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ", "phi": "φ", "varphi": "φ",
-        "omega": "ω", "Omega": "Ω"}
+        "omega": "ω", "Omega": "Ω", "nu": "ν", "eta": "η", "zeta": "ζ", "psi": "ψ", "ne": "≠"}
 _SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 
@@ -167,7 +167,7 @@ def plain_math(text: str) -> str:
         for _ in range(8):                                  # gỡ từ ngoặc trong cùng ra ngoài
             old = s
             s = re.sub(r"\\sqrt\s*\{([^{}]*)\}", lambda k: f"√({k[1]})", s)
-            s = re.sub(r"\\(?:text|mathrm|operatorname)\s*\{([^{}]*)\}", r"\1", s)
+            s = re.sub(r"\\(?:text|mathrm|operatorname)\s*\{([^{}]*)\}", lambda k: _TEX.get(k[1].strip(), k[1]), s)
             s = re.sub(r"\\dot\s*\{([^{}]*)\}", "\\1\u0307", s)
             s = re.sub(r"_\{([^{}]*)\}", r"_\1", s)
             s = re.sub(r"\^\{(\d+)\}", r"^\1", s)
@@ -178,7 +178,7 @@ def plain_math(text: str) -> str:
         s = re.sub(r"\^(\d+)", lambda k: k[1].translate(_SUP), s)
         s = re.sub(r"\\([A-Za-z]+)", lambda k: _TEX.get(k[1], k[1]), s)
         return re.sub(r"\s+", " ", s.replace("\\,", " ").replace("\\", "")).strip()
-    return re.sub(r"\$([^$\n]{1,400})\$", one, text)
+    return re.sub(r"\$([^$\n]{1,400})\$", one, lt.mend_tex(text))
 
 
 _KW = re.compile(r"^\| (.+?) \| (\d+) \| (\d+):(\d\d):(\d\d) \|$", re.M)
