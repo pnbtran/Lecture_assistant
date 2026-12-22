@@ -33,6 +33,7 @@ import lecture_tool as lt  # noqa: E402
 import feedback
 import assignments  # v2.15: nhiệm vụ học tập
 import transcript
+import study
 import rag  # noqa: E402
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("RA_PORT", "8765"))
@@ -498,6 +499,16 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json(TASK or {})
         if path.startswith("/api/assignments"):
             return self._assign_get(path, urllib.parse.parse_qs(u.query))
+        if path == "/api/study":
+            subj = str((urllib.parse.parse_qs(u.query).get("subject") or [""])[0])
+            subs = study.subjects(DATA)
+            if subj not in subs:
+                subj = subs[0] if subs else ""
+            try:
+                prog, error = study.progress(DATA), ""
+            except (OSError, ValueError):
+                prog, error = {"known": [], "hidden": [], "fixes": {}}, "Không đọc được tệp tiến độ ôn tập. Tệp được giữ nguyên, tạm thời không lưu được."
+            return self._json(study.build(DATA, subj) | {"subjects": subs, "progress": prog, "error": error})
         if path == "/api/transcripts":
             return self._json(transcript.lessons(DATA))
         if path == "/api/transcript":
@@ -546,6 +557,13 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json({"error": "Yêu cầu bị từ chối"}, 403)
         if u.path.startswith("/api/assignments/"):
             return self._assign_post(u.path[len("/api/assignments/"):], body)
+        if u.path == "/api/study/mark":
+            try:
+                return self._json(study.mark(DATA, body.get("id"), body.get("action"), body.get("vi", "")))
+            except TypeError as e:
+                return self._json({"error": str(e)}, 400)
+            except (OSError, ValueError):
+                return self._json({"error": "Không lưu được tiến độ. Tệp cũ được giữ nguyên."}, 409)
         if u.path == "/api/transcript/translate":
             key, only = body.get("id"), body.get("n")
             if not isinstance(key, str) or len(key) > 1000 or (only is not None and type(only) is not int):
@@ -1002,6 +1020,24 @@ body.inlog .wrap{grid-template-columns:minmax(0,1fr)!important}
 #logSum details{border-top:1px solid var(--line)}#logSum dt{font-weight:650;margin-top:10px}#logSum dd{margin:2px 0 0;line-height:1.6}
 .kws{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:12px}.kws button{font-size:13px;padding:5px 10px}
 body.logsum .onlytext{display:none!important}
+.fc{display:grid;align-content:center;gap:10px;width:100%;min-height:260px;padding:30px;margin:14px 0;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:0 8px 24px #21364914;cursor:pointer}
+.fc b{font-size:clamp(22px,3.6vw,32px);line-height:1.3;letter-spacing:-.4px;overflow-wrap:anywhere}.fc span{font-size:15px;color:var(--muted);overflow-wrap:anywhere;font-weight:400}
+.meter{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:16px 0 6px}.meter i{display:block;height:100%;background:var(--accent)}
+.fcinfo{display:flex;justify-content:space-between;gap:10px;font-size:14px;color:var(--muted)}
+.fcnav{display:flex;flex-wrap:wrap;gap:8px}#fcKnow{margin-left:auto}
+.fcmore{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;font-size:14px;align-items:center}
+.vlist{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto;gap:0 18px}.vlist>*{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;font-size:15px}.vlist button{font-size:13px}
+.map{display:grid;grid-template-columns:minmax(0,1fr) 210px minmax(0,1fr);position:relative;gap:18px 0}
+.map svg.links{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}.map svg.links path{fill:none;stroke-width:2.5}
+.hub{grid-column:2;grid-row:1/span 99;align-self:start;justify-self:center;position:sticky;top:120px;width:160px;height:160px;border-radius:50%;background:var(--cta);color:white;display:grid;place-content:center;text-align:center;padding:14px;outline:7px solid var(--accent-bg);z-index:1;overflow-wrap:anywhere;font-size:13px}
+.hub b{font-size:17px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.node{border:1px solid var(--line);border-top:4px solid var(--hue);border-radius:14px;padding:16px;background:var(--card);min-width:0;align-self:start}
+.node:nth-of-type(odd){grid-column:1}.node:nth-of-type(even){grid-column:3}
+.node h3{font-size:17px;margin:0 0 4px;line-height:1.35;overflow-wrap:anywhere}.node p,.node li{font-size:15px;line-height:1.6;overflow-wrap:anywhere}.node p{margin:8px 0}.node ul{margin:0;padding-left:18px}
+.node summary{padding:8px 0}.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}.chips span{font-size:13px;padding:4px 10px;border-radius:14px;background:var(--bg);border:1px solid var(--line)}
+.node .row button{font-size:13px;padding:6px 11px}
+@media(max-width:820px){.map{grid-template-columns:minmax(0,1fr)}.map svg.links{display:none}.hub{grid-column:1;grid-row:auto;position:static;width:auto;height:auto;border-radius:16px;justify-self:stretch}.map .node{grid-column:1!important}.fc{min-height:210px;padding:20px}#fcKnow{margin-left:0}.vlist{grid-template-columns:minmax(0,1fr) auto}.vlist>:nth-child(3n+1){border:0;padding-bottom:0;grid-column:1/-1}}
+@media(max-width:720px){.tabs{overflow-x:auto}.tabs button{white-space:nowrap;flex:none}.tabs .ico{display:none}}
 #logRows[data-mode=ru] .vi,#logRows[data-mode=vi] .ru{display:none}
 #logRows:not([data-mode=both]) .lhead,#logRows:not([data-mode=both]) .lrow{grid-template-columns:86px minmax(0,1fr)}
 @media(max-width:720px){.lhead{display:none}#logRows .lrow{grid-template-columns:minmax(0,1fr)!important;padding:12px 4px 14px 10px}.lrow .vi{color:var(--text);border-top:1px dashed var(--line);padding-top:8px}#logRows[data-mode=vi] .lrow .vi{border:0;padding:0}.logbar label{width:100%}#logPick{flex:1}#logFind{max-width:none}}
@@ -1012,6 +1048,7 @@ body.logsum .onlytext{display:none!important}
     <button id="tabAsk" class="on" aria-pressed="true" aria-controls="paneAsk"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M6 18H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 4z M7 8h10M7 12h6"/></svg>Hỏi đáp</button>
     <button id="tabTasks" aria-pressed="false" aria-controls="paneTasks"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M8 4H4v17h16V4h-4M8 2h8v5H8zM8 14l3 3 5-6"/></svg>Nhiệm vụ học tập</button>
     <button id="tabLog" aria-pressed="false" aria-controls="paneLog"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M4 3h16v18H4zM12 3v18M7 8h2M7 12h2M15 8h2M15 12h2"/></svg>Đọc bài giảng</button>
+    <button id="tabStudy" aria-pressed="false" aria-controls="paneStudy"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M7 3h13v14H7zM17 17v4H4V7h3M11 8h5M11 12h5"/></svg>Ôn tập</button>
   </nav>
   <span class="local"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M2 4h20v13H2zM9 21h6M12 17v4"/></svg>Trên máy này</span>
 </div></header>
@@ -1028,6 +1065,28 @@ body.logsum .onlytext{display:none!important}
     </div>
     <button id="closeAudio" aria-label="Dừng và đóng trình phát">✕</button>
   </div>
+  <section id="paneStudy" hidden>
+    <h2 class="heading">Ôn tập</h2>
+    <p class="intro">Từ vựng và sơ đồ rút từ tóm tắt máy của bài giảng. Nghĩa có thể sai: sửa hoặc ẩn thẻ, và mở lời giảng gốc để đối chiếu.</p>
+    <div class="card"><div class="logbar">
+      <label>Môn <select id="stSubj"></select></label>
+      <div class="seg" id="stView" role="group" aria-label="Kiểu ôn tập"><button data-v="map" aria-pressed="true">Sơ đồ tư duy</button><button data-v="cards" aria-pressed="false">Thẻ từ vựng</button><button data-v="list" aria-pressed="false">Danh sách từ</button></div>
+      <label>Bài <select id="stLesson"></select></label>
+    </div><div class="err" id="stErr" role="alert"></div></div>
+    <div id="stMap"></div>
+    <div id="stCards" hidden>
+      <div class="logbar">
+        <div class="seg" id="fcDir" role="group" aria-label="Chiều hỏi"><button data-d="ru" aria-pressed="true">Nga → Việt</button><button data-d="vi" aria-pressed="false">Việt → Nga</button></div>
+        <button id="fcMix">Trộn thẻ</button>
+        <label><input type="checkbox" id="fcNew"> chỉ thẻ chưa thuộc</label>
+        <button id="fcAll" hidden></button>
+      </div>
+      <div class="meter"><i id="fcBar"></i></div>
+      <div class="fcinfo"><span id="fcPos"></span><span id="fcKnown"></span></div>
+      <div id="fcBox"></div>
+    </div>
+    <div class="card" id="stList" hidden></div>
+  </section>
   <section id="paneLog" hidden>
     <h2 class="heading">Đọc lại bài giảng</h2>
     <p class="intro">Toàn bộ lời giảng theo thời gian trên lớp. Bấm mốc giờ để nghe đúng đoạn đó.</p>
@@ -1420,10 +1479,10 @@ const UST={pending:["t-warn","chưa xác nhận"],confirmed:["t-ok","đã xác n
 const REL={duplicate:"trùng với",deadline_changed:"đổi hạn so với",cancelled:"huỷ yêu cầu ở",supplemented:"bổ sung cho"};
 let TASKS=[],REVIEWED=[];const EDIT=new Set();
 function showPane(t){
-  for(const [k,tab,pane] of [["ask","tabAsk","paneAsk"],["tasks","tabTasks","paneTasks"],["log","tabLog","paneLog"]]){
+  for(const [k,tab,pane] of [["ask","tabAsk","paneAsk"],["tasks","tabTasks","paneTasks"],["log","tabLog","paneLog"],["study","tabStudy","paneStudy"]]){
     $(tab).setAttribute("aria-pressed",t===k);$(tab).classList.toggle("on",t===k);$(pane).hidden=t!==k;
   }
-  document.body.classList.toggle("inlog",t==="log");
+  document.body.classList.toggle("inlog",t==="log"||t==="study");
   if(t==="tasks")loadTasks();
 }
 $("tabAsk").onclick=()=>showPane("ask");$("tabTasks").onclick=()=>showPane("tasks");
@@ -1551,6 +1610,114 @@ document.addEventListener("click",async e=>{
   const x=LOGS.find(x=>x.doc===b.dataset.log&&(x.subject||"")===b.dataset.subject)||LOGS.find(x=>x.doc===b.dataset.log);
   if(x)openLog(x.id,Number(b.dataset.at));else $("logErr").textContent="Không tìm thấy bản ghi của bài này.";
 });
+// ---- Ôn tập: sơ đồ tư duy + từ vựng Nga – Việt ----
+const HUES=["#2f6fed","#d6336c","#0b8f7a","#c77700","#7a4fe0","#e0602b","#1493c4","#5c6b7a"];
+let ST=null,stView="map",deck=[],pos=0,flipped=false,dir="ru",only=null,edit=false,stSeq=0;
+$("tabStudy").onclick=()=>{showPane("study");if(!ST)loadStudy()};
+async function loadStudy(){
+  const seq=++stSeq;let want=$("stSubj").value;if(!want)try{want=localStorage.getItem("ra_study")||""}catch(e){}
+  $("stErr").textContent="";
+  let j;try{const r=await fetch("/api/study?subject="+encodeURIComponent(want));j=await r.json();if(!r.ok)throw 0}catch(e){if(seq===stSeq)$("stErr").textContent="Không tải được. Kiểm tra ứng dụng còn chạy hoặc phiên đã hết hạn.";return}
+  if(seq!==stSeq)return;
+  ST=j;ST.known=new Set(j.progress.known);ST.hidden=new Set(j.progress.hidden);ST.by=new Map(j.cards.map(c=>[c.id,c]));only=null;
+  $("stErr").textContent=j.error;
+  $("stSubj").innerHTML=j.subjects.map(x=>`<option value="${esc(x)}">${esc(x||"(chung)")}</option>`).join("");$("stSubj").value=j.subject;
+  try{localStorage.setItem("ra_study",j.subject)}catch(e){}
+  $("stLesson").innerHTML='<option value="">cả môn</option>'+j.lessons.map((x,i)=>`<option value="${i}">${esc(x.doc)}${x.date?" · "+esc(x.date):""}</option>`).join("");
+  drawStudy();
+}
+const lesson=()=>$("stLesson").value===""?null:ST.lessons[$("stLesson").value];
+const vi=c=>ST.progress.fixes[c.id]||c.vi;
+const lessonIds=l=>new Set(l.sections.flatMap(s=>s.terms));
+function pool(){const l=lesson(),ids=only?only.ids:l?lessonIds(l):null;return ST.cards.filter(c=>!ids||ids.has(c.id))}
+function drawStudy(){
+  for(const b of $("stView").children)b.setAttribute("aria-pressed",b.dataset.v===stView);
+  $("stMap").hidden=stView!=="map";$("stCards").hidden=stView!=="cards";$("stList").hidden=stView!=="list";
+  if(!ST.lessons.length){for(const k of ["stMap","stCards","stList"])$(k).hidden=k!=="stMap";$("stMap").innerHTML='<div class="card muted">Môn này chưa có bài nào được tóm tắt. Bấm “Xử lý bài giảng mới” ở tab Hỏi đáp trước.</div>';return}
+  if(stView==="map")drawMap();else if(stView==="cards")newDeck(false);else drawList();
+}
+function drawMap(){
+  const l=lesson(),chips=ids=>{const v=ids.map(i=>ST.by.get(i)).filter(c=>c&&!ST.hidden.has(c.id));return v.length?'<div class="chips">'+v.slice(0,6).map(c=>`<span lang="ru" title="${esc(vi(c))}">${esc(c.ru)}</span>`).join("")+(v.length>6?`<span>+${v.length-6}</span>`:"")+"</div>":""};
+  const count=ids=>[...ids].filter(i=>ST.by.has(i)&&!ST.hidden.has(i)).length;
+  let nodes,title,sub;
+  if(l){
+    title=l.doc;sub=l.sections.length+" mục";
+    nodes=l.sections.map((s,i)=>`<h3>${esc(s.title)}</h3>${chips(s.terms)}<details><summary>${s.points.length} ý chính</summary><ul>${s.points.map(p=>`<li>${esc(p)}</li>`).join("")}</ul></details><div class="row"><button data-log="${esc(l.doc)}" data-subject="${esc(ST.subject)}" data-at="${Number(s.start)}">Lời giảng ${fmt(s.start)}</button>${count(s.terms)?`<button data-learn="${i}">Học ${count(s.terms)} từ</button>`:""}</div>`);
+  }else{
+    title=ST.subject||"(chung)";sub=ST.lessons.length+" bài";
+    nodes=ST.lessons.map((x,i)=>{const ids=lessonIds(x);return `<h3>${esc(x.doc)}</h3>${x.date?`<div class="muted">${esc(x.date)}</div>`:""}${chips([...ids])}<details><summary>Tổng quan</summary><p>${esc(x.overview||"Chưa có.")}</p></details><div class="row"><button data-open="${i}">Mở sơ đồ bài</button></div>`});
+  }
+  const live=ST.cards.filter(c=>!ST.hidden.has(c.id)&&(!l||lessonIds(l).has(c.id)));
+  $("stMap").innerHTML=`<div class="map"><svg class="links" aria-hidden="true"></svg><div class="hub"><b>${esc(title)}</b>${sub} · ${live.length} từ<br>đã thuộc ${live.filter(c=>ST.known.has(c.id)).length}</div>${nodes.map((h,i)=>`<article class="node" style="--hue:${HUES[i%8]}">${h}</article>`).join("")}</div>`;
+  for(const d of $("stMap").querySelectorAll("details"))d.ontoggle=drawLinks;
+  drawLinks();
+}
+function drawLinks(){
+  const m=$("stMap").querySelector(".map");if(!m||$("paneStudy").hidden)return;
+  const o=m.getBoundingClientRect(),h=m.querySelector(".hub").getBoundingClientRect(),hx=h.left-o.left+h.width/2,hy=h.top-o.top+h.height/2;
+  m.querySelector(".links").innerHTML=[...m.querySelectorAll(".node")].map((n,i)=>{
+    const r=n.getBoundingClientRect(),left=r.left+r.width/2<h.left,x=(left?r.right:r.left)-o.left,y=r.top-o.top+28,mid=(x+hx)/2;
+    return `<path d="M${hx} ${hy}C${mid} ${hy} ${mid} ${y} ${x} ${y}" stroke="${HUES[i%8]}"/>`}).join("");
+}
+addEventListener("resize",()=>{if(ST&&stView==="map")drawLinks()});addEventListener("scroll",()=>{if(ST&&stView==="map")drawLinks()},{passive:true});
+function newDeck(mix){
+  const id=deck[pos]?.id;
+  deck=pool().filter(c=>!ST.hidden.has(c.id)&&(!$("fcNew").checked||!ST.known.has(c.id)));
+  if(mix)for(let i=deck.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[deck[i],deck[j]]=[deck[j],deck[i]]}
+  pos=mix?0:Math.max(0,deck.findIndex(c=>c.id===id));flipped=edit=false;drawCard();
+}
+function drawCard(){
+  const all=pool().filter(c=>!ST.hidden.has(c.id)),known=all.filter(c=>ST.known.has(c.id)).length,c=deck[pos];
+  $("fcAll").hidden=!only;if(only)$("fcAll").textContent="✕ "+only.name;
+  $("fcPos").textContent=deck.length?`Thẻ ${pos+1} / ${deck.length}`:"";$("fcKnown").textContent=`Đã thuộc ${known}/${all.length}`;
+  $("fcBar").style.width=(all.length?known/all.length*100:0)+"%";
+  if(!c){$("fcBox").innerHTML=`<div class="card muted" style="margin-top:14px">${all.length?"Bạn đã thuộc hết các thẻ ở đây.":"Không có thẻ nào."}</div>`;return}
+  const front=dir==="ru"?`<b lang="ru">${esc(c.ru)}</b>`:`<b lang="vi">${esc(vi(c))}</b>`,back=dir==="ru"?`<b lang="vi">${esc(vi(c))}</b>`:`<b lang="ru">${esc(c.ru)}</b>`;
+  $("fcBox").innerHTML=`<button class="fc" id="fcCard" aria-live="polite">${flipped?front.replace("<b","<span").replace("</b>","</span>")+back+(c.more&&!ST.progress.fixes[c.id]?`<span>${esc(c.more)}</span>`:"")+(ST.progress.fixes[c.id]?"<span>Nghĩa do bạn sửa.</span>":""):front+"<span>Bấm để xem nghĩa</span>"}</button>
+  <div class="fcnav"><button id="fcPrev">← Trước</button><button id="fcFlip">Lật</button><button class="primary" id="fcNext">Sau →</button><button id="fcKnow" aria-pressed="${ST.known.has(c.id)}">${ST.known.has(c.id)?"✓ Đã thuộc":"Đánh dấu đã thuộc"}</button></div>
+  <div class="fcmore">${c.refs.slice(0,3).map(r=>`<button data-log="${esc(r.doc)}" data-subject="${esc(ST.subject)}" data-at="${Number(r.start)}" title="Mở đầu mục có từ này">${esc(r.doc)} · từ ${fmt(r.start)}</button>`).join("")}<button id="fcEdit">Sửa nghĩa</button><button id="fcHide">Ẩn thẻ</button></div>
+  ${edit?`<div class="fcmore"><input id="fcVi" maxlength="300" value="${esc(vi(c))}" aria-label="Nghĩa tiếng Việt" style="flex:1 1 240px"><button class="primary" id="fcSave">Lưu</button>${ST.progress.fixes[c.id]?'<button id="fcReset">Dùng lại nghĩa máy</button>':""}</div>`:""}
+  <p class="muted">Phím tắt: ← → chuyển thẻ, Space lật, K đánh dấu đã thuộc.</p>`;
+  if(edit)$("fcVi").focus();
+}
+async function mark(id,action,vi){
+  $("stErr").textContent="";
+  try{const r=await fetch("/api/study/mark",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,action,vi:vi||""})});const j=await r.json();
+    if(!r.ok){$("stErr").textContent=j.error||"Không lưu được.";return false}
+    ST.progress=j;ST.known=new Set(j.known);ST.hidden=new Set(j.hidden);return true;
+  }catch(e){$("stErr").textContent="Không lưu được: mất kết nối hoặc phiên đã hết hạn.";return false}
+}
+const go=n=>{if(deck.length){pos=(pos+n+deck.length)%deck.length;flipped=edit=false;drawCard()}};
+const flip=()=>{if(deck.length){flipped=!flipped;drawCard()}};
+async function know(){const c=deck[pos];if(c&&await mark(c.id,ST.known.has(c.id)?"unknown":"known"))drawCard()}
+$("fcBox").onclick=async e=>{
+  const c=deck[pos],id=e.target.closest("button")?.id;if(!c||!id)return;
+  if(id==="fcCard"||id==="fcFlip")flip();else if(id==="fcPrev")go(-1);else if(id==="fcNext")go(1);else if(id==="fcKnow")know();
+  else if(id==="fcEdit"){edit=!edit;drawCard()}
+  else if(id==="fcSave"){const v=$("fcVi").value;if(await mark(c.id,"fix",v)){edit=false;flipped=true;drawCard()}}
+  else if(id==="fcReset"){if(await mark(c.id,"fix","")){edit=false;drawCard()}}
+  else if(id==="fcHide"&&await mark(c.id,"hide")){deck.splice(pos,1);if(pos>=deck.length)pos=0;flipped=edit=false;drawCard()}
+};
+document.addEventListener("keydown",e=>{
+  if($("paneStudy").hidden||stView!=="cards"||!ST||e.ctrlKey||e.altKey||e.metaKey||e.target.closest("input,select,textarea,dialog"))return;
+  const f={ArrowLeft:()=>go(-1),ArrowRight:()=>go(1)," ":flip,k:know,K:know}[e.key];
+  if(f&&!(e.key===" "&&e.target.closest("button")&&e.target.id!=="fcCard")){e.preventDefault();f()}
+});
+function drawList(){
+  const v=pool();
+  $("stList").innerHTML=`<div class="fcinfo" style="margin-bottom:8px"><span>${v.length} từ · ${v.filter(c=>ST.hidden.has(c.id)).length} đang ẩn</span></div><div class="vlist">`+v.map(c=>{const h=ST.hidden.has(c.id);return `<b lang="ru"${h?' class="muted"':""}>${ST.known.has(c.id)?"✓ ":""}${esc(c.ru)}</b><span${h?' class="muted"':""}>${esc(vi(c))}</span><span><button data-vis="${c.id}">${h?"Hiện lại":"Ẩn"}</button></span>`}).join("")+"</div>";
+}
+$("stList").onclick=async e=>{const id=e.target.dataset.vis;if(id&&await mark(id,ST.hidden.has(id)?"show":"hide"))drawList()};
+$("stView").onclick=e=>{const v=e.target.dataset.v;if(v&&ST){stView=v;only=null;drawStudy()}};
+$("stSubj").onchange=()=>{$("stLesson").value="";loadStudy()};
+$("stLesson").onchange=()=>{only=null;drawStudy()};
+$("stMap").onclick=e=>{
+  const o=e.target.dataset.open,n=e.target.dataset.learn;
+  if(o!=null){$("stLesson").value=o;drawMap();$("paneStudy").scrollIntoView()}
+  if(n!=null){const s=lesson().sections[n];only={ids:new Set(s.terms),name:s.title};stView="cards";drawStudy();$("paneStudy").scrollIntoView()}
+};
+$("fcDir").onclick=e=>{const d=e.target.dataset.d;if(!d)return;dir=d;for(const b of $("fcDir").children)b.setAttribute("aria-pressed",b===e.target);flipped=false;drawCard()};
+$("fcMix").onclick=()=>newDeck(true);$("fcNew").onchange=()=>newDeck(false);$("fcAll").onclick=()=>{only=null;newDeck(false)};
 async function loadTasks(){
   const p=new URLSearchParams({subject:$("tSubj").value,status:$("tStatus").value,due:$("tDue").value,completion:$("tComp").value});
   try{const j=await (await fetch("/api/assignments?"+p)).json();TASKS=j.tasks||[];REVIEWED=j.reviewed||[];

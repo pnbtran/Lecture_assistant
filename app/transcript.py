@@ -197,13 +197,17 @@ def summary(data: Path, key: str) -> dict | None:
     for s in d.get("sections") or []:
         if not isinstance(s, dict) or type(s.get("start")) not in (int, float):
             continue
+        own = []
         sections.append({"start": s["start"], "end": s.get("end"), "title": txt(s.get("title")),
-                         "points": items(s.get("points")), "admin": txt(s.get("admin"))})
+                         "points": items(s.get("points")), "admin": txt(s.get("admin")), "terms": own})
         for t in s.get("terms") or []:
             name = re.sub(r"\s*\(.*?\)\s*", " ", str(t.get("term") or "")).strip() if isinstance(t, dict) else ""
-            if name and lt._term_key(name) not in seen:
+            if not name:
+                continue
+            own.append({"term": name, "explain": txt(t.get("explain"))})
+            if lt._term_key(name) not in seen:
                 seen.add(lt._term_key(name))
-                terms.append({"term": name, "explain": txt(t.get("explain")), "start": s["start"]})
+                terms.append(own[-1] | {"start": s["start"]})
     try:
         report = p.with_name(_stem(p) + ".report.md").read_text("utf-8")
     except (OSError, ValueError):

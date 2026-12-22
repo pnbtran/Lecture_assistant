@@ -129,6 +129,14 @@ class Cases(unittest.TestCase):
         self.assertFalse(hasattr(app, "claude_web"))
         self.assertFalse((ROOT/"app"/"claude_web.py").exists())
 
+    def test_study_tab(self):
+        self.assertIn('id="paneStudy" hidden', app.PAGE)
+        for x in ("esc(c.ru)", "esc(vi(c))", "esc(c.more)", "esc(s.title)", "esc(x.overview"):
+            self.assertIn(x, app.PAGE)
+        markup = app.PAGE.split("<script>", 1)[0]
+        ids = re.findall(r' id="([^"]+)"', markup)
+        self.assertEqual(len(ids), len(set(ids)))
+
     def test_lecture_log(self):
         markup = app.PAGE.split("<script>", 1)[0]
         for key in ("tabLog", "logPick", "logMode", "logClock", "logFollow", "logFind", "logGo", "logRows"):

@@ -87,6 +87,21 @@ class TestAppApi(unittest.TestCase):
         st, d = self.req("GET", q)
         self.assertEqual((d["done"], d["job"]["ok"], d["job"]["failed"]), (2, True, 0))
 
+    def test_study(self):
+        st, d = self.req("GET", "/api/study?subject=" + urllib.parse.quote("không có"))
+        self.assertEqual((st, d["subject"], d["error"]), (200, "динамика", ""))
+        self.assertNotIn(str(self.data), json.dumps(d, ensure_ascii=False))
+        cid = "0123456789abcdef"
+        self.assertEqual(self.req("POST", "/api/study/mark", {"id": cid, "action": "known"})[1]["known"], [cid])
+        for body in ({}, {"id": "../x", "action": "known"}, {"id": cid, "action": "rm"}, {"id": cid, "action": "fix", "vi": 1}):
+            self.assertEqual(self.req("POST", "/api/study/mark", body)[0], 400, body)
+        p = self.data / "study" / "progress.json"
+        p.write_text("{hỏng", "utf-8")
+        self.assertEqual(self.req("POST", "/api/study/mark", {"id": cid, "action": "known"})[0], 409)
+        self.assertTrue(self.req("GET", "/api/study")[1]["error"])
+        self.assertEqual(p.read_text("utf-8"), "{hỏng")
+        p.unlink()
+
     def test_claude_api_removed(self):
         for action in ("files", "prepare", "confirm", "cancel"):
             self.assertEqual(self.req("POST", "/api/claude/" + action, {})[0], 404)
