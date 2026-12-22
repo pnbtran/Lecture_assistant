@@ -62,6 +62,13 @@ Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🚧 đang làm �
 | Kiểm thử | Unit test cho loại trừ, backup trước `--force`, chặn cloud |
 | Nghiệm thu | Không còn đường xoá bản gốc; bài trong `exclude.txt` không xuất hiện trong nguồn |
 
+### Backlog kỹ thuật (ghi nhận 22/12/2026, làm cùng lần dựng lại `index/lecture-v2`)
+
+| Hạng mục | Nội dung | Nghiệm thu |
+|---|---|---|
+| Chuẩn hoá NFC trong `rag.py` | `tokenize` (BM25, `TOKEN_RE`) và `_qtoks` (`quote_found`) chuẩn hoá NFC trước khi tách từ; thêm **phiên bản bộ tách từ** vào khoá cache `bm25_tokens.json` để cache cũ tự hết hạn | Kiểm thử hồi quy NFC = NFD cho tiếng Nga (й, ё) và tiếng Việt; `eval.py run --fast` + `eval.py ablate` trước/sau trên cùng chỉ mục: Recall@k và MRR không đổi (dữ liệu hiện có đều đã ở dạng NFC — kiểm 22/12: 35/35 tệp) |
+| Không đổi trong bản vá bảo mật | Cơ chế truy xuất giữ nguyên; SHA-256 trong `claude_web.catalog()` (mã nhận diện tệp) và digest nội dung duyệt (trình duyệt cũng tính SHA-256) giữ nguyên, không đổi thuật toán chỉ để tắt cảnh báo | — |
+
 ## v2.17 — Công thức & sơ đồ kết cấu 🔜
 
 | | |

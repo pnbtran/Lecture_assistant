@@ -1,4 +1,5 @@
 """Explicit CLI or web approval only. No automatic provider selection."""
+import hmac
 import http.client
 import json
 import os
@@ -14,6 +15,23 @@ HOST = "api.anthropic.com"
 ENDPOINT = "/v1/messages"
 VERSION = "2026-10-21"  # Same as locally installed Anthropic client.
 LOG = ROOT / "index" / "claude-decisions.jsonl"
+
+
+KEY_RE = re.compile(r"[\x21-\x7e]{1,512}")    # khóa API hợp lệ: ASCII in được, không khoảng trắng/CR/LF
+
+
+def valid_key(key):
+    """Khóa dùng được để gửi: chuỗi ASCII in được, không rỗng, không khoảng trắng (chặn chèn header).
+    Khóa sai kiểu / rỗng / có ký tự ngoài ASCII -> False: từ chối TRƯỚC khi hỏi duyệt, không gửi."""
+    return isinstance(key, str) and KEY_RE.fullmatch(key) is not None
+
+
+def same_secret(a, b):
+    """So hai chuỗi bí mật thời gian hằng. Sai kiểu hoặc rỗng -> False; không ném lỗi với ký tự ngoài ASCII
+    hay surrogate lẻ (hmac.compare_digest với str chỉ nhận ASCII, nên so trên bytes)."""
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return False
+    return hmac.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
 
 
 def source_file(audio, *, private=False):
@@ -93,7 +111,7 @@ class Claude:
             raise ValueError("Cần --llm-model hợp lệ")
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise PermissionError("Claude chỉ dùng từ terminal tương tác")
-        if not os.getenv("ANTHROPIC_API_KEY"):
+        if not valid_key(os.getenv("ANTHROPIC_API_KEY")):
             raise ValueError("Thiếu ANTHROPIC_API_KEY")
         self.model = model
         self.scope = scope
@@ -102,7 +120,7 @@ class Claude:
         if self.scope == "private":
             raise PermissionError("Chỉ dùng luồng tóm tắt bài đã chọn")
         key = os.environ.get("ANTHROPIC_API_KEY")
-        if not key or key in prompt or not sys.stdin.isatty() or not sys.stdout.isatty():
+        if not valid_key(key) or key in prompt or not sys.stdin.isatty() or not sys.stdout.isatty():
             raise PermissionError("Từ chối gửi")
         task = secrets.token_hex(6)
         payload = json.dumps({"model":self.model, "max_tokens":max_tokens,
@@ -123,6 +141,9 @@ class Claude:
         if time.monotonic() >= deadline:
             record(task, self.scope, "expired")
             raise PermissionError("Hết hạn")
+        if not same_secret(os.environ.get("ANTHROPIC_API_KEY"), key):      # khóa bị gỡ/đổi sau khi duyệt
+            record(task, self.scope, "invalidated")
+            raise PermissionError("Yêu cầu đã thay đổi")
         try:
             result = send(payload.encode("utf8"), key)
         except Exception:
@@ -177,7 +198,7 @@ def private_folder():
 def private_payload(lecture, model, text, lang):
     """Canonical preview. The caller sends only this exact UTF-8 body after approval."""
     key = os.getenv("ANTHROPIC_API_KEY")
-    if (not key or key in text or not text.strip()
+    if (not valid_key(key) or key in text or not text.strip()
             or not re.fullmatch(r"claude-[a-z0-9.-]{1,100}", model)
             or (HOST, ENDPOINT) != ("api.anthropic.com", "/v1/messages")):
         raise PermissionError("Không đủ điều kiện gửi")
@@ -199,7 +220,7 @@ def _private_request(client, text, stage, lang):
     """Only local transcription or notes from this run. Never load previous results."""
     key = os.environ.get("ANTHROPIC_API_KEY")
     model = client.model
-    if (client.scope != "private" or not client.lecture or not key or key in text
+    if (client.scope != "private" or not client.lecture or not valid_key(key) or key in text
             or not re.fullmatch(r"claude-[a-z0-9.-]{1,100}", model)
             or (HOST, ENDPOINT) != ("api.anthropic.com", "/v1/messages")):
         raise PermissionError("Không đủ điều kiện gửi")
@@ -235,7 +256,7 @@ def _private_request(client, text, stage, lang):
             return (time.monotonic() < deadline and client.model == model
                     and client.scope == "private" and sys.stdin.isatty() and sys.stdout.isatty()
                     and (HOST, ENDPOINT) == ("api.anthropic.com", "/v1/messages")
-                    and os.environ.get("ANTHROPIC_API_KEY") == key)
+                    and same_secret(os.environ.get("ANTHROPIC_API_KEY"), key))
         if not valid():
             record(task, "private", "invalidated")
             raise PermissionError("Yêu cầu đã thay đổi")

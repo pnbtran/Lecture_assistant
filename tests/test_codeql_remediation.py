@@ -19,6 +19,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import _helpers  # noqa: F401  (đặt sys.path)
+import lecture_tool as lt
+import claude_optin as api
 import claude_web as web
 import retrieval
 
@@ -83,6 +85,42 @@ class TestNoKeyHashingStatic(unittest.TestCase):
                     src = " ".join(ast.unparse(a) for a in node.args)
                     if "API_KEY" in src or re.match(r"\(?key\b", src):
                         offenders.append(f"{p.name}:{node.lineno}: {src}")
+        self.assertEqual(offenders, [])
+
+
+class TestOptinKeyHelpers(unittest.TestCase):
+    """claude_optin.valid_key / same_secret — dùng chung cho luồng dòng lệnh và luồng web."""
+
+    def test_valid_key(self):
+        self.assertTrue(api.valid_key("sk-ant-api03-ABC_def-123"))
+        for bad in (None, "", 123, b"sk-ant", ["k"], "khóa-ключ", "sk ant", "sk\tant", "sk\r\nX-Evil: 1",
+                    "sk\x00", "x" * 513):
+            self.assertFalse(api.valid_key(bad), repr(bad))
+
+    def test_same_secret(self):
+        self.assertTrue(api.same_secret("sk-A", "sk-A"))
+        for a, b in (("sk-A", "sk-B"), ("sk-A", ""), ("", ""), (None, None), ("sk-A", None), ("1", 1),
+                     ("sk-A", b"sk-A")):
+            self.assertFalse(api.same_secret(a, b), (a, b))
+        # ký tự ngoài ASCII / surrogate lẻ: không ném lỗi (compare_digest với str chỉ nhận ASCII)
+        self.assertTrue(api.same_secret("khóa-ключ", "khóa-ключ"))
+        self.assertFalse(api.same_secret("khóa-ключ", "khoa-kljuch"))
+        self.assertFalse(api.same_secret("\ud800x", "\ud801x"))
+        self.assertTrue(api.same_secret("\ud800x", "\ud800x"))
+
+
+class TestNoPlainKeyCompare(unittest.TestCase):
+    """Không còn phép so ==/!= nào giữa khóa API và một giá trị khác trong hai module Claude."""
+
+    def test_static(self):
+        offenders = []
+        for name in ("claude_optin.py", "claude_web.py"):
+            tree = ast.parse((APP / name).read_text("utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Compare) and any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops):
+                    parts = [ast.unparse(x) for x in [node.left, *node.comparators]]
+                    if any("API_KEY" in x or x in ("key", "r.credential", "self._key") for x in parts):
+                        offenders.append(f"{name}:{node.lineno}: {ast.unparse(node)}")
         self.assertEqual(offenders, [])
 
 
@@ -167,10 +205,189 @@ if _BASE is not None:
             self.assertNotIn(FAKE_KEY, json.dumps(out))
             self.assertNotIn(FAKE_KEY, self.log.read_text())
 
+        # ---- rà soát vòng đời KeyBinding (22/12) ----
+        def track(self):
+            created = []
+
+            class Tracking(web.KeyBinding):
+                def __init__(self, key):
+                    super().__init__(key)
+                    created.append(self)
+            self.enterContext(patch.object(web, "KeyBinding", Tracking))
+            return created
+
+        def prep(self):
+            """Như prepare() gốc nhưng không đòi 'chưa từng gọi HTTPS' (dùng sau một lượt đã gửi)."""
+            status, review = self.post("prepare", self.start)
+            self.assertEqual(status, 200, review)
+            return review
+
+        def assert_released(self, created):
+            cur = self.review.current.credential if self.review.current else None
+            held = [b for b in created if b is not cur and b._key is not None]
+            self.assertEqual(held, [], "còn giữ tham chiếu khóa của lượt đã kết thúc")
+
+        def test_rem_released_on_every_outcome(self):
+            created = self.track()
+            r = self.prep()                                       # huỷ
+            self.post("cancel", dict(ticket=r["ticket"]))
+            self.assert_released(created)
+            r = self.prep()                                       # che chữ không tìm thấy
+            self.assertEqual(self.post("redact", dict(ticket=r["ticket"], phrase="KHÔNG-CÓ"))[0], 400)
+            self.assert_released(created)
+            r = self.prep()                                       # che chữ thành công -> lượt mới
+            status, r = self.post("redact", dict(ticket=r["ticket"], phrase="Beam"))
+            self.assertEqual(status, 200)
+            self.assert_released(created)
+            self.assertIsNotNone(self.review.current.credential._key)
+            self.assertEqual(self.post("confirm", self.approval(r) | dict(code="x"))[0], 403)   # sai mã
+            self.assert_released(created)
+            r = self.prep()                                       # hết hạn (bộ hẹn giờ)
+            self.review.expire(r["ticket"])
+            self.assert_released(created)
+            r = self.prep()                                       # lỗi khi gửi
+            self.conn.request.side_effect = OSError("boom")
+            self.assertEqual(self.post("confirm", self.approval(r))[0], 502)
+            self.assert_released(created)
+            self.conn.request.side_effect = None
+            r = self.prep()                                       # ngoại lệ bất ngờ trong handle
+            with patch.object(web.api, "private_payload", side_effect=RuntimeError("x")):
+                self.assertEqual(self.post("confirm", self.approval(r))[0], 400)
+            self.assert_released(created)
+            r = self.prep()                                       # thành công trọn vẹn (3 lượt)
+            for _ in range(3):
+                status, r = self.post("confirm", self.approval(r))
+                self.assertEqual(status, 200, r)
+            self.assertEqual(r["state"], "done")
+            self.assertIsNone(self.review.current)
+            self.assertTrue(all(b._key is None for b in created))
+
+        def test_rem_sent_key_is_checked_key(self):
+            self.parts.pop()
+            r = self.prep()
+            self.assertEqual(self.post("confirm", self.approval(r))[0], 200)
+            self.assertEqual(self.conn.request.call_args.kwargs["headers"]["x-api-key"], FAKE_KEY)
+            # khóa đổi NGAY SAU khi đã so khớp (lúc ghi 'approved') -> không gửi
+            r = self.prep()
+            real = api.record
+
+            def record(task, scope, status, **kw):
+                real(task, scope, status, **kw)
+                if status == "approved":
+                    os.environ["ANTHROPIC_API_KEY"] = "rotated-after-check"
+            calls = self.conn.request.call_count
+            with patch.object(web.api, "record", side_effect=record):
+                self.assertEqual(self.post("confirm", self.approval(r))[0], 403)
+            self.assertEqual(self.conn.request.call_count, calls)
+            self.assertIn('"invalidated"', self.log.read_text())
+
+        def test_rem_invalid_keys_refused_before_work(self):
+            for bad in ("khóa-ключ", "sk ant", "sk\r\nX-Evil: 1", "x" * 600):
+                with patch.dict(os.environ, ANTHROPIC_API_KEY=bad):
+                    self.assertFalse(self.post("files", {})[1]["configured"])
+                    self.assertEqual(self.post("prepare", self.start)[0], 400)
+            self.asr.assert_not_called()
+            self.https.assert_not_called()
+
+        def test_rem_concurrent_confirms(self):
+            import threading
+            self.parts.pop()
+            r = self.prepare()
+            gate = threading.Event()
+
+            def slow(*a, **k):
+                gate.wait(2)
+            self.conn.request.side_effect = slow
+            out = []
+            ts = [threading.Thread(target=lambda: out.append(self.post("confirm", self.approval(r))[0]))
+                  for _ in range(4)]
+            for t in ts:
+                t.start()
+            import time as _t
+            _t.sleep(0.3)
+            gate.set()
+            for t in ts:
+                t.join(5)
+            self.assertEqual(sorted(out), [200, 409, 409, 409])
+            self.conn.request.assert_called_once()
+
     for _name in dir(_BASE):                  # không chạy lại các ca của lớp gốc
         if _name.startswith("test_") and not _name.startswith("test_rem_"):
             setattr(WebRemediation, _name, None)
 del _BASE                                     # không để bộ nạp unittest thu lại lớp gốc lần nữa
+
+
+try:
+    import test_claude_private as _priv
+    import test_claude_optin as _pub
+    _BASES = (_priv.Private, _pub.TestClaude)
+except Exception:                             # pragma: no cover
+    _BASES = None
+
+if _BASES is not None:
+    class CliPrivateRemediation(_BASES[0]):
+        """Luồng dòng lệnh tóm tắt bài riêng tư (lecture_tool --llm claude --claude-data private)."""
+
+        def test_rem_key_rotated_after_approval(self):
+            def rotate(message, deadline):
+                answer = self.confirm(message, deadline)
+                os.environ["ANTHROPIC_API_KEY"] = "rotated-key"
+                return answer
+            self.review.side_effect = rotate
+            with self.assertRaises(SystemExit):
+                self.run_cli()
+            self.https.assert_not_called()
+            self.assertIn('"invalidated"', self.log.read_text())
+
+        def test_rem_key_removed_after_approval(self):
+            def remove(message, deadline):
+                answer = self.confirm(message, deadline)
+                os.environ.pop("ANTHROPIC_API_KEY", None)
+                return answer
+            self.review.side_effect = remove
+            with self.assertRaises(SystemExit):
+                self.run_cli()
+            self.https.assert_not_called()
+
+        def test_rem_bad_key_refused_before_transcription(self):
+            for bad in ("khóa-ключ", "", "sk ant", "sk\r\nX: 1"):
+                with patch.dict(os.environ, ANTHROPIC_API_KEY=bad), self.assertRaises(SystemExit):
+                    self.run_cli()
+            self.transcribe.assert_not_called()
+            self.https.assert_not_called()
+
+    class CliPublicRemediation(_BASES[1]):
+        """Luồng dòng lệnh dữ liệu công khai/giả lập (Claude.__call__)."""
+
+        def test_rem_key_rotated_after_consent(self):
+            client = lt.choose_llm(self.args)
+
+            def approve(msg):
+                os.environ["ANTHROPIC_API_KEY"] = "rotated-key"
+                return re.search(r"GUI [a-f0-9]+", msg)[0]
+            self.approve.side_effect = approve
+            with self.assertRaises(PermissionError):
+                client("sample")
+            self.send.assert_not_called()
+            self.assertIn('"invalidated"', (self.tmp / "audit.jsonl").read_text())
+
+        def test_rem_bad_key_refused(self):
+            for bad in ("khóa-ключ", "sk ant", "sk\r\nX: 1"):
+                with patch.dict(os.environ, ANTHROPIC_API_KEY=bad), self.assertRaises((ValueError, SystemExit)):
+                    lt.choose_llm(self.args)
+            self.send.assert_not_called()
+
+        def test_rem_sends_checked_key(self):
+            client = lt.choose_llm(self.args)
+            self.assertEqual(client("sample"), "OK")
+            self.assertEqual(self.send.call_args.args[1], "test-only-token")
+
+    for _cls, _base in ((CliPrivateRemediation, _BASES[0]), (CliPublicRemediation, _BASES[1])):
+        for _name in dir(_base):
+            if _name.startswith("test_") and not _name.startswith("test_rem_"):
+                setattr(_cls, _name, None)
+    del _cls, _base, _name                    # biến vòng lặp trỏ tới lớp gốc -> bộ nạp sẽ chạy lại nếu còn giữ
+del _BASES
 
 
 # --------------------------------------------------------------------------- #

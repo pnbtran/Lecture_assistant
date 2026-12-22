@@ -1,7 +1,6 @@
 """One private lecture per authenticated local session. No background sends."""
 from dataclasses import dataclass, field
 import hashlib
-import hmac
 import os
 from pathlib import Path
 import re
@@ -24,14 +23,12 @@ class KeyBinding:
     __slots__ = ("_key",)
 
     def __init__(self, key):
-        if not isinstance(key, str) or not key:
+        if not api.valid_key(key):          # rỗng / sai kiểu / ngoài ASCII / có khoảng trắng -> không duyệt được
             raise PermissionError()
         self._key = key
 
     def matches(self, key) -> bool:
-        current = self._key
-        return (isinstance(current, str) and isinstance(key, str) and bool(key)
-                and hmac.compare_digest(current.encode("utf-8"), key.encode("utf-8")))
+        return api.same_secret(self._key, key)
 
     def forget(self):
         self._key = None
@@ -52,8 +49,8 @@ class KeyBinding:
 
 
 def _same(a, b) -> bool:
-    """So chuỗi thời gian hằng; sai kiểu -> False (không ném lỗi)."""
-    return isinstance(a, str) and isinstance(b, str) and hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    """So chuỗi thời gian hằng (dùng chung claude_optin.same_secret); sai kiểu/rỗng -> False, không ném lỗi."""
+    return api.same_secret(a, b)
 
 
 @dataclass
@@ -162,12 +159,12 @@ class WebReview:
         while r.code == previous:
             r.code = f"{secrets.randbelow(1000000):06d}"
         drop_key(r)                                                       # lượt xem trước cũ (sau khi che chữ)
-        r.credential = KeyBinding(os.environ.get("ANTHROPIC_API_KEY"))   # thiếu khóa -> PermissionError
         now = time.monotonic()
         ttl = min(120.0, expires - now)       # tính trực tiếp: tránh sai số (now+120)-now > 120
         r.deadline = now + ttl
         if ttl < 1:
             raise PermissionError()
+        r.credential = KeyBinding(os.environ.get("ANTHROPIC_API_KEY"))   # tạo SAU mọi bước có thể lỗi
         self.current = r
         self.timer = threading.Timer(ttl, self.expire, args=(r.ticket,))
         self.timer.daemon = True
@@ -180,6 +177,7 @@ class WebReview:
         # Reject concurrent clicks instead of queuing a second authorization.
         if not self.lock.acquire(blocking=False):
             return {"error":"Đang xử lý một yêu cầu. Không gửi lại."}, 409
+        consumed = None              # lượt duyệt đã bị tiêu vé trong lần gọi này -> huỷ ràng buộc khóa ở finally
         try:
             now = time.monotonic()
             if not session or now >= expires:
@@ -193,13 +191,13 @@ class WebReview:
                 files = catalog(data, extensions)
                 return {"files":sorted([{"id":i,"name":x[0]} for i,x in files.items()],
                                        key=lambda x:x["name"].casefold()),
-                        "configured":bool(os.getenv("ANTHROPIC_API_KEY"))}, 200
+                        "configured":api.valid_key(os.getenv("ANTHROPIC_API_KEY"))}, 200
             if action == "prepare":
                 if self.current:
                     return {"error":"Còn một lượt đang chờ duyệt. Hãy hủy hoặc chờ hết hạn."}, 409
                 if (set(body) != {"file","model","lang"} or not all(type(x) is str for x in body.values())
                         or not re.fullmatch(r"claude-[a-z0-9.-]{1,100}", body["model"])
-                        or body["lang"] not in ("vi","ru") or not os.getenv("ANTHROPIC_API_KEY")):
+                        or body["lang"] not in ("vi","ru") or not api.valid_key(os.getenv("ANTHROPIC_API_KEY"))):
                     return {"error":"Kiểm tra tệp, ID model Claude và cấu hình khóa trên máy."}, 400
                 if not model_lock.acquire(blocking=False):
                     return {"error":"Máy đang xử lý tác vụ khác. Hãy chờ tác vụ kết thúc."}, 409
@@ -217,6 +215,7 @@ class WebReview:
             if (not r or not _same(r.session, session) or not _same(r.ticket, body.get("ticket"))):
                 return {"error":"Lượt duyệt đã hết hạn hoặc không hợp lệ."}, 409
             self.clear()  # Consume the ticket before any I/O, including an attempted send.
+            consumed = r
             if action == "cancel":
                 drop_key(r)
                 audit(r, "denied")
@@ -271,4 +270,6 @@ class WebReview:
         except (Exception, SystemExit):
             return {"error":"Không hoàn tất tác vụ. Kiểm tra tệp, phiên, dung lượng và model cục bộ. Không tự gửi lại."}, 400
         finally:
+            if consumed is not None and consumed is not self.current:
+                drop_key(consumed)   # thành công / thất bại / huỷ / lỗi: không giữ tham chiếu khóa của lượt đã xong
             self.lock.release()

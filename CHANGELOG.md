@@ -3,6 +3,21 @@
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 Tài liệu đánh giá kiến trúc & lộ trình: `docs\AUDIT_REPORT.md`, `docs\ARCHITECTURE.md`, `docs\ROADMAP.md`, `docs\EVALUATION_PLAN.md`.
 
+## v2.15.2-dev — 22/12/2026 — Bản vá bảo mật (tiếp): so khóa API trong luồng dòng lệnh, rà soát KeyBinding
+- **`app/claude_optin.py`**: thêm `valid_key()` (khóa phải là ASCII in được, 1–512 ký tự, không khoảng trắng/CR/LF —
+  chặn khóa rỗng, sai kiểu, có ký tự ngoài ASCII hoặc chèn header) và `same_secret()` (so thời gian hằng trên bytes,
+  không ném lỗi với ký tự ngoài ASCII hay surrogate lẻ). Mọi chỗ kiểm tra/so khóa dùng hai hàm này; luồng dữ liệu
+  công khai nay cũng từ chối gửi nếu khóa bị gỡ/đổi sau khi bạn duyệt (ghi `invalidated`, như luồng riêng tư).
+  Cách xác nhận gửi (gõ `GUI <mã>`, 120 giây, một lần) không đổi.
+- **`app/claude_web.py`** (rà soát `KeyBinding`): dùng chung `valid_key`/`same_secret`; ràng buộc khóa chỉ tạo sau mọi
+  bước có thể lỗi của bản xem trước; mọi lượt đã tiêu vé đều bị xoá ràng buộc ở `finally` (thành công, sai mã, huỷ,
+  che chữ không tìm thấy, lỗi gửi, ngoại lệ bất ngờ); khóa sai định dạng -> `configured: false`, `prepare` 400 trước
+  khi phiên âm. Khóa gửi đi đúng là khóa đã so khớp; nhiều yêu cầu xác nhận đồng thời -> chỉ một lần gửi.
+- Kiểm thử: `tests/test_codeql_remediation.py` thêm 13 ca (tổng 33): kiểm tĩnh không còn `==`/`!=` với khóa, khóa đổi/gỡ
+  sau khi duyệt (web + 2 luồng dòng lệnh), khóa xấu bị từ chối trước khi làm việc, giải phóng ràng buộc ở mọi kết cục,
+  4 yêu cầu xác nhận song song.
+- Backlog: chuẩn hoá NFC trong `rag.py` ghi vào `docs/ROADMAP.md` (làm cùng lần dựng lại `index/lecture-v2`).
+
 ## v2.15.1-dev — 22/12/2026 — Sửa cảnh báo CodeQL (không tắt / không bỏ qua cảnh báo nào)
 - **HIGH `app/claude_web.py`** (py/weak-sensitive-data-hashing): lượt duyệt gửi Claude lưu SHA-256 của
   `ANTHROPIC_API_KEY` để phát hiện khóa bị đổi giữa lúc xem trước và lúc gửi. Đây là *dấu vân tay để so khớp*, không
