@@ -1,7 +1,10 @@
 # Lịch sử thay đổi — Trợ lý bài giảng
 
-Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
-Tài liệu đánh giá kiến trúc & lộ trình: `docs\AUDIT_REPORT.md`, `docs\ARCHITECTURE.md`, `docs\ROADMAP.md`, `docs\EVALUATION_PLAN.md`.
+## v2.15.3-rc.1 — 22/12/2026
+
+Ứng viên phát hành từ PR #4. Gồm đánh giá câu trả lời, bộ lọc tìm kiếm, nhiệm vụ học tập và các bản sửa SQLite trên Windows. Đã rút gọn hướng dẫn sử dụng và cập nhật phiên bản trên tab trình duyệt. Không đổi định dạng dữ liệu.
+
+Trước khi nâng cấp, sao lưu dữ liệu và chỉ mục. Nếu chỉ có chỉ mục cũ, dựng lại trong «index/lecture-v2». Chưa coi kiểm thử với dữ liệu tổng hợp là số đo chất lượng trên bài giảng thật.
 
 ## v2.15.3-dev — 22/12/2026 — Tương thích Windows: đóng kết nối SQLite tường minh; dữ liệu sai không gây HTTP 500
 - **Nguyên nhân lỗi Windows** (`PermissionError [WinError 32]` trên `data/assignments/backups/assignments-*.db`,

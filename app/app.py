@@ -763,7 +763,7 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
 
 PAGE = r"""<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Trợ lý bài giảng · 2.13.0-rc.1</title>
+<title>Trợ lý bài giảng · 2.15.3-rc.1</title>
 <style>
 :root{--bg:#f7f6f3;--card:#fff;--text:#1f1e1c;--muted:#6b6963;--line:#e4e1da;--accent:#2f5fb3;--accent-bg:#e8eefa;
 --ok:#2e6b1f;--ok-bg:#eaf3de;--warn:#8a5a00;--warn-bg:#fdf1d8;--bad:#9b2c2c;--bad-bg:#fbe9e9;--radius:10px}
