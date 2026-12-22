@@ -132,6 +132,12 @@ class Cases(unittest.TestCase):
         self.assertIn('<p lang="ru">${esc(x.text)}</p>', app.PAGE)
         self.assertIn('<p lang="vi">${esc(x.vi)}</p>', app.PAGE)
 
+    def test_lecture_summary_is_labelled(self):
+        self.assertIn('id="logSum" hidden', app.PAGE)
+        self.assertIn("Tóm tắt do máy viết, có thể sai", app.PAGE)
+        for x in ("esc(d.overview)", "esc(x.admin)", "esc(x.title)", "esc(x.explain)", "esc(x.term)"):
+            self.assertIn(x, app.PAGE)
+
     def test_citation_reader(self):
         markup = app.PAGE.split("<script>", 1)[0]
         for key in ("sourceTabs", "evidence", "toAnswer", "rewind", "replay", "forward",

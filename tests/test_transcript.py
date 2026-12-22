@@ -90,6 +90,33 @@ class TestTranscript(unittest.TestCase):
         d = transcript.load(self.data, KEY)
         self.assertTrue(d["error"] and len(d["rows"]) == 4)
 
+    def test_summary_read_only(self):
+        self.assertEqual(transcript.summary(self.data, KEY), {"exists": False})
+        self.assertIsNone(transcript.summary(self.data, "../x"))
+        f = self.seg.with_name("27.11 динамика.summary.json")
+        rep = self.seg.with_name("27.11 динамика.report.md")
+        sec = {"start": 0.0, "end": 9, "title": "Mở đầu", "points": [r"$u = \frac{F}{k}$", ""], "admin": "Thi 16/1",
+               "terms": [{"term": "резонанс (x)", "explain": "cộng hưởng"}, {"term": "резонанс", "explain": "lặp"}, "rác"]}
+        f.write_text(json.dumps({"overview": "Tổng", "takeaways": ["a"], "review_questions": ["q?"],
+                                 "sections": [sec, "rác", {"title": "thiếu giờ"}]}, ensure_ascii=False), "utf-8")
+        rep.write_text("| Từ khóa | Số lần | Lần đầu |\n|---|---|---|\n| колебание | 39 | 00:01:34 |\n", "utf-8")
+        before = f.read_bytes(), rep.read_bytes()
+        d = transcript.summary(self.data, KEY)
+        self.assertEqual((d["overview"], d["takeaways"], d["questions"]), ("Tổng", ["a"], ["q?"]))
+        self.assertEqual([(s["title"], s["points"], s["admin"]) for s in d["sections"]], [("Mở đầu", ["u = F/k"], "Thi 16/1")])
+        self.assertEqual([t["term"] for t in d["terms"]], ["резонанс"])
+        self.assertEqual(d["keywords"], [{"term": "колебание", "count": 39, "first": 94}])
+        self.assertEqual((f.read_bytes(), rep.read_bytes()), before)
+        f.write_text("{hỏng", "utf-8")
+        self.assertTrue(transcript.summary(self.data, KEY)["error"])
+
+    def test_plain_math(self):
+        for src, want in ((r"dạng $u = \frac{F}{k}(1 - \cos(\omega t))$.", "dạng u = F/k(1 - cos(ω t))."),
+                          (r"$u_{max} = \sqrt{u^2(\tau) + v^2(\tau)/\omega^2}$", "u_max = √(u²(τ) + v²(τ)/ω²)"),
+                          (r"$2 \frac{\sin(\omega T/2)}{\omega T/2}$", "2 (sin(ω T/2))/(ω T/2)"),
+                          (r"$B_{max} \approx 2,41$", "B_max ≈ 2,41"), ("giá 5$ và 7", "giá 5$ và 7"), ("không có", "không có")):
+            self.assertEqual(transcript.plain_math(src), want)
+
     def test_missing_numbers(self):
         self.assertEqual(transcript.missing_numbers("задание 3,7 и 15 января", "bài 3.7 ngày 15 tháng 1"), [])
         self.assertEqual(transcript.missing_numbers("длина 12 м, сила 5", "chiều dài 21 m, lực 5"), ["12"])

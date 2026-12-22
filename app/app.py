@@ -504,6 +504,9 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json(transcript.lessons(DATA))
         if path == "/api/transcript":
             return self._transcript(str((urllib.parse.parse_qs(u.query).get("id") or [""])[0]))
+        if path == "/api/transcript/summary":
+            d = transcript.summary(DATA, str((urllib.parse.parse_qs(u.query).get("id") or [""])[0]))
+            return self._json(d) if d else self._json({"error": "Không có bài này."}, 404)
         if path == "/api/history":
             return self._json(list(reversed(read_tail_jsonl(INDEX / "lecture_history.jsonl", 50))))
         self._send(404, b"not found", "text/plain")
@@ -1019,6 +1022,12 @@ body.inlog .wrap{grid-template-columns:minmax(0,1fr)!important}
 .ltime{align-self:start;justify-self:start;font-size:13px;font-weight:600;color:var(--accent);padding:4px 8px;font-variant-numeric:tabular-nums}span.ltime{padding-left:0}
 .lgap{padding:8px 12px;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line);text-align:center}
 .lnum{display:block;font-size:13px;color:var(--warn)}
+.sumnote{background:var(--warn-bg);border-radius:10px;padding:10px 14px;font-size:14px;margin:0 0 18px}
+#logSum h3{font-size:18px;margin:26px 0 8px}#logSum h3:first-of-type{margin-top:0}#logSum p,#logSum li{font-size:16px;line-height:1.7;overflow-wrap:anywhere}#logSum ul,#logSum ol{margin:0;padding-left:22px}
+#logSum section{border-top:1px solid var(--line);padding:14px 0}#logSum h4{font-size:16px;margin:0 0 6px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:baseline}
+#logSum details{border-top:1px solid var(--line)}#logSum dt{font-weight:650;margin-top:10px}#logSum dd{margin:2px 0 0;line-height:1.6}
+.kws{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:12px}.kws button{font-size:13px;padding:5px 10px}
+body.logsum .onlytext{display:none!important}
 #logRows[data-mode=ru] .vi,#logRows[data-mode=vi] .ru{display:none}
 #logRows:not([data-mode=both]) .lhead,#logRows:not([data-mode=both]) .lrow{grid-template-columns:86px minmax(0,1fr)}
 @media(max-width:720px){.lhead{display:none}#logRows .lrow{grid-template-columns:minmax(0,1fr)!important;padding:12px 4px 14px 10px}.lrow .vi{color:var(--text);border-top:1px dashed var(--line);padding-top:8px}#logRows[data-mode=vi] .lrow .vi{border:0;padding:0}.logbar label{width:100%}#logPick{flex:1}#logFind{max-width:none}}
@@ -1051,15 +1060,17 @@ body.inlog .wrap{grid-template-columns:minmax(0,1fr)!important}
     <div class="card">
       <div class="logbar">
         <label>Bài <select id="logPick"></select></label>
-        <div class="seg" id="logMode" role="group" aria-label="Ngôn ngữ hiển thị"><button data-mode="both" aria-pressed="true">Song ngữ</button><button data-mode="ru" aria-pressed="false">Tiếng Nga</button><button data-mode="vi" aria-pressed="false">Tiếng Việt</button></div>
-        <label id="logClockBox" title="Theo giờ bắt đầu ghi lưu trong tệp ghi âm"><input type="checkbox" id="logClock"> giờ thật trên lớp</label>
-        <label><input type="checkbox" id="logFollow" checked> cuộn theo âm thanh</label>
-        <input id="logFind" type="search" placeholder="Tìm trong bài…" aria-label="Tìm trong bài">
+        <div class="seg" id="logView" role="group" aria-label="Nội dung hiển thị"><button data-view="text" aria-pressed="true">Lời giảng</button><button data-view="sum" aria-pressed="false">Tóm tắt</button></div>
+        <div class="seg onlytext" id="logMode" role="group" aria-label="Ngôn ngữ hiển thị"><button data-mode="both" aria-pressed="true">Song ngữ</button><button data-mode="ru" aria-pressed="false">Tiếng Nga</button><button data-mode="vi" aria-pressed="false">Tiếng Việt</button></div>
+        <label id="logClockBox" class="onlytext" title="Theo giờ bắt đầu ghi lưu trong tệp ghi âm"><input type="checkbox" id="logClock"> giờ thật trên lớp</label>
+        <label class="onlytext"><input type="checkbox" id="logFollow" checked> cuộn theo âm thanh</label>
+        <input id="logFind" class="onlytext" type="search" placeholder="Tìm trong bài…" aria-label="Tìm trong bài">
       </div>
-      <div id="logTr"><button class="primary" id="logGo">Dịch sang tiếng Việt</button><button id="logStop" hidden>Dừng dịch</button><span id="logInfo" class="muted" role="status"></span></div>
+      <div id="logTr" class="onlytext"><button class="primary" id="logGo">Dịch sang tiếng Việt</button><button id="logStop" hidden>Dừng dịch</button><span id="logInfo" class="muted" role="status"></span></div>
       <div class="err" id="logErr" role="alert"></div>
     </div>
-    <div class="card" id="logRows" data-mode="both"><span class="muted">Đang tải…</span></div>
+    <div class="card" id="logSum" hidden></div>
+    <div class="card onlytext" id="logRows" data-mode="both"><span class="muted">Đang tải…</span></div>
   </section>
   <section id="paneTasks" hidden>
     <h2 class="heading">Nhiệm vụ học tập</h2>
@@ -1485,7 +1496,8 @@ async function openLog(id,at){
   try{const j=await getLog(id);if(seq!==logSeq)return;LOG=j}catch(e){if(seq===logSeq)$("logErr").textContent="Không mở được bài: "+e.message;return}
   try{localStorage.setItem("ra_log",id)}catch(e){}
   $("logPick").value=id;$("logErr").textContent=LOG.error;logNow=-1;$("logFind").value="";drawLog();logStatus();
-  if(at!=null){let i=0;LOG.rows.forEach((x,n)=>{if(x.start<=at+0.5)i=n});markLog(i,true)}
+  if(at!=null)setView("text");else if(document.body.classList.contains("logsum"))loadSum();
+  if(at!=null)jumpLog(at);
 }
 function logTime(t){
   const base=$("logClock").checked&&LOG.recorded_at?new Date(LOG.recorded_at).getTime():NaN;
@@ -1520,6 +1532,32 @@ function logStatus(){
   else if(j&&j.failed)m+=` ${j.failed} đoạn model dịch không đạt, đã bỏ qua.`;
   $("logInfo").textContent=m+(LOG.done?" Bản dịch máy có thể sai, hãy đối chiếu bản gốc.":"");
 }
+function setView(v){
+  document.body.classList.toggle("logsum",v==="sum");$("logSum").hidden=v!=="sum";
+  for(const b of $("logView").children)b.setAttribute("aria-pressed",b.dataset.view===v);
+  if(v==="sum"&&LOG)loadSum();
+}
+async function loadSum(){
+  const box=$("logSum"),id=LOG.id;if(box.dataset.id===id)return;
+  box.dataset.id="";box.innerHTML='<span class="spin"></span> Đang tải…';
+  let d;try{const r=await fetch("/api/transcript/summary?id="+encodeURIComponent(id));d=await r.json();if(!r.ok)throw 0}catch(e){if(LOG.id===id)box.textContent="Không tải được tóm tắt.";return}
+  if(LOG.id!==id)return;
+  if(!d.exists){box.textContent=d.error||"Bài này chưa có tóm tắt. Bấm “Xử lý bài giảng mới” ở tab Hỏi đáp để tạo.";return}
+  box.dataset.id=id;
+  const ul=a=>"<ul>"+a.map(x=>`<li>${esc(x)}</li>`).join("")+"</ul>",go=(t,s)=>`<button class="ltime" data-goto="${Number(t)}" title="Mở lời giảng gốc tại đây">${s||fmt(t)}</button>`;
+  const adm=d.sections.filter(x=>x.admin);
+  box.innerHTML='<p class="sumnote">⚠ Tóm tắt do máy viết, có thể sai công thức và số liệu. Bấm mốc giờ để mở lời giảng gốc và đối chiếu.</p>'+
+    (d.overview?`<h3>Tổng quan</h3><p>${esc(d.overview)}</p>`:"")+
+    (adm.length?"<h3>Thông báo của giảng viên</h3><ul>"+adm.map(x=>`<li>${go(x.start)} ${esc(x.admin)}</li>`).join("")+"</ul>":"")+
+    (d.takeaways.length?"<h3>Ý chính cần nhớ</h3>"+ul(d.takeaways):"")+
+    (d.sections.length?"<h3>Nội dung theo thời gian</h3>"+d.sections.map(x=>`<section><h4>${go(x.start)}<span>${esc(x.title)}</span></h4>${ul(x.points)}</section>`).join(""):"")+
+    (d.questions.length?`<details><summary>Câu hỏi ôn tập (${d.questions.length})</summary><ol>${d.questions.map(x=>`<li>${esc(x)}</li>`).join("")}</ol></details>`:"")+
+    (d.terms.length?`<details><summary>Thuật ngữ (${d.terms.length})</summary><dl>${d.terms.map(x=>`<dt lang="ru">${esc(x.term)}</dt><dd>${esc(x.explain)}</dd>`).join("")}</dl></details>`:"")+
+    (d.keywords.length?`<details><summary>Từ khóa trong lời giảng (${d.keywords.length})</summary><div class="kws">${d.keywords.map(x=>`<button data-goto="${x.first}" lang="ru" title="Mở chỗ xuất hiện đầu tiên">${esc(x.term)} · ${x.count}</button>`).join("")}</div></details>`:"");
+}
+$("logView").onclick=e=>{const v=e.target.dataset.view;if(v)setView(v)};
+$("logSum").onclick=e=>{const b=e.target.closest("[data-goto]");if(b){$("logFind").value="";findLog();setView("text");jumpLog(Number(b.dataset.goto))}};
+function jumpLog(at){let i=0;LOG.rows.forEach((x,n)=>{if(x.start<=at+0.5)i=n});markLog(i,true)}
 async function pollLog(){
   if($("paneLog").hidden||!LOG||!(LOG.busy))return;
   const id=LOG.id,seq=logSeq;

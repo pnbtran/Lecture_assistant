@@ -142,6 +142,78 @@ def load(data: Path, key: str) -> dict | None:
             "duration": m.get("duration"), "rows": rows, "done": sum(bool(r["vi"]) for r in rows), "error": error}
 
 
+_TEX = {"cdot": "·", "times": "×", "approx": "≈", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "infty": "∞",
+        "to": "→", "rightarrow": "→", "pm": "±", "int": "∫", "sum": "∑", "partial": "∂", "quad": " ", "left": "", "right": "",
+        "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "Delta": "Δ", "epsilon": "ε", "varepsilon": "ε", "theta": "θ",
+        "lambda": "λ", "mu": "μ", "xi": "ξ", "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ", "phi": "φ", "varphi": "φ",
+        "omega": "ω", "Omega": "Ω"}
+_SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def plain_math(text: str) -> str:
+    """$\\frac{F}{k}$ -> F/k: công thức LaTeX đọc được dạng chữ, không cần thư viện ngoài. Chữ ngoài $…$ giữ nguyên."""
+    def wrap(x):
+        x = x.strip()
+        return x if re.fullmatch(r"[\w.\\]+|√\([^()]*\)", x) else f"({x})"
+
+    def one(m):
+        s = m.group(1)
+        for _ in range(8):                                  # gỡ từ ngoặc trong cùng ra ngoài
+            old = s
+            s = re.sub(r"\\sqrt\s*\{([^{}]*)\}", lambda k: f"√({k[1]})", s)
+            s = re.sub(r"\\(?:text|mathrm|operatorname)\s*\{([^{}]*)\}", r"\1", s)
+            s = re.sub(r"\\dot\s*\{([^{}]*)\}", "\\1\u0307", s)
+            s = re.sub(r"_\{([^{}]*)\}", r"_\1", s)
+            s = re.sub(r"\^\{(\d+)\}", r"^\1", s)
+            s = re.sub(r"\^\{([^{}]*)\}", r"^(\1)", s)
+            s = re.sub(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", lambda k: f"{wrap(k[1])}/{wrap(k[2])}", s)
+            if s == old:
+                break
+        s = re.sub(r"\^(\d+)", lambda k: k[1].translate(_SUP), s)
+        s = re.sub(r"\\([A-Za-z]+)", lambda k: _TEX.get(k[1], k[1]), s)
+        return re.sub(r"\s+", " ", s.replace("\\,", " ").replace("\\", "")).strip()
+    return re.sub(r"\$([^$\n]{1,400})\$", one, text)
+
+
+_KW = re.compile(r"^\| (.+?) \| (\d+) \| (\d+):(\d\d):(\d\d) \|$", re.M)
+
+
+def summary(data: Path, key: str) -> dict | None:
+    """Tóm tắt máy của bài (.summary.json) + từ khóa trong .report.md. Chỉ đọc."""
+    p = _files(data).get(key)
+    if not p:
+        return None
+    try:
+        d = json.loads(p.with_name(_stem(p) + ".summary.json").read_text("utf-8"))
+    except FileNotFoundError:
+        return {"exists": False}
+    except (OSError, ValueError):
+        return {"exists": False, "error": "Không đọc được tệp tóm tắt."}
+    if not isinstance(d, dict):
+        return {"exists": False, "error": "Không đọc được tệp tóm tắt."}
+    txt = lambda v: plain_math(str(v or "").strip())
+    items = lambda v: [t for t in map(txt, v if isinstance(v, list) else []) if t]
+    sections, terms, seen = [], [], set()
+    for s in d.get("sections") or []:
+        if not isinstance(s, dict) or type(s.get("start")) not in (int, float):
+            continue
+        sections.append({"start": s["start"], "end": s.get("end"), "title": txt(s.get("title")),
+                         "points": items(s.get("points")), "admin": txt(s.get("admin"))})
+        for t in s.get("terms") or []:
+            name = re.sub(r"\s*\(.*?\)\s*", " ", str(t.get("term") or "")).strip() if isinstance(t, dict) else ""
+            if name and lt._term_key(name) not in seen:
+                seen.add(lt._term_key(name))
+                terms.append({"term": name, "explain": txt(t.get("explain")), "start": s["start"]})
+    try:
+        report = p.with_name(_stem(p) + ".report.md").read_text("utf-8")
+    except (OSError, ValueError):
+        report = ""
+    kws = [{"term": m[1], "count": int(m[2]), "first": int(m[3]) * 3600 + int(m[4]) * 60 + int(m[5])}
+           for m in _KW.finditer(report)]
+    return {"exists": True, "overview": txt(d.get("overview")), "takeaways": items(d.get("takeaways")),
+            "sections": sections, "terms": terms, "questions": items(d.get("review_questions")), "keywords": kws}
+
+
 def missing_numbers(src: str, vi: str) -> list[str]:
     """Số viết bằng chữ số có trong câu gốc nhưng không thấy trong bản dịch (3,7 = 3.7)."""
     nums = lambda s: [x.replace(",", ".") for x in re.findall(r"\d+(?:[.,]\d+)*", s)]
