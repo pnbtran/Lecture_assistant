@@ -132,6 +132,9 @@ class Cases(unittest.TestCase):
         self.assertNotIn("autoplay", markup.lower())
         self.assertIn("esc(x.text)", app.PAGE)
         self.assertIn("esc(answerQuestion)", app.PAGE)
+        # lỗi kiểm tra chéo phải hiện trong câu trả lời (ô hỏi đang ẩn); vẽ lại không được ẩn ô hỏi đang gõ
+        self.assertIn("else checkFailed(", app.PAGE)
+        self.assertIn('if(!document.body.classList.contains("reading"))$("questionBox").hidden=true', app.PAGE)
 
     def test_launchers(self):
         for f in ROOT.glob("*.bat"):

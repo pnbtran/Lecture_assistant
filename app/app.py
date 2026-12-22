@@ -1262,7 +1262,8 @@ function render(r,pending){
   if(rows)s+='<div class="card references"><h2>Nguồn đối chiếu</h2>'+rows+'</div>';
   $("result").innerHTML=s;
   $("sourceTabs").innerHTML=tabs;$("evidence").innerHTML=quotes;
-  $("reader").hidden=!quotes;$("questionBox").hidden=true;
+  $("reader").hidden=!quotes;
+  if(!document.body.classList.contains("reading"))$("questionBox").hidden=true;   // lần vẽ sau kiểm tra chéo: giữ ô hỏi đang mở
   document.body.classList.add("reading");
   const first=(r.answer||"").match(/\[(\d+)\]/)?.[1];
   const chosen=[previous,first].find(n=>n&&order.some(x=>String(x.n)===n));
@@ -1297,6 +1298,12 @@ document.addEventListener("click",e=>{
   const h=e.target.closest(".hist [data-q]");if(h){showPane("ask");$("questionBox").hidden=false;$("q").value=h.dataset.q;$("q").focus()}
 });
 
+function checkFailed(msg){                       // ô hỏi đang ẩn -> báo ngay trong câu trả lời, dừng vòng xoay
+  const box=$("result").querySelector(".check .spin")?.parentElement;
+  if(!box)return false;
+  box.setAttribute("role","alert");box.textContent="⚠ Chưa kiểm tra chéo được: "+msg+" — câu trả lời này chưa được xác nhận.";
+  return true;
+}
 async function ask(){
   const q=$("q").value.trim();$("err").textContent="";
   if(!q){$("err").textContent="Nhập câu hỏi trước đã.";return}
@@ -1313,10 +1320,10 @@ async function ask(){
     else{render(j,!!j.check_id);
       if(j.check_id){
         const r2=await fetch("/api/check",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:j.check_id})});
-        const j2=await r2.json();if(r2.ok&&!j2.error)render(j2,false);else $("err").textContent="Kiểm tra chéo lỗi: "+(j2.error||r2.status);
+        const j2=await r2.json();if(r2.ok&&!j2.error)render(j2,false);else checkFailed(j2.error||("lỗi "+r2.status));
       }
       loadHist()}
-  }catch(e){$("err").textContent="Không kết nối được tới app. Cửa sổ đen (app.py) còn mở không?"}
+  }catch(e){const m="Không kết nối được tới app. Cửa sổ đen (app.py) còn mở không?";if(!checkFailed(m))$("err").textContent=m}
   finally{clearInterval(tick);$("busy").textContent="";$("ask").disabled=false}
 }
 $("ask").onclick=ask;$("q").addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.ctrlKey||!e.shiftKey)){e.preventDefault();ask()}});
