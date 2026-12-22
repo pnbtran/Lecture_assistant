@@ -22,6 +22,16 @@
 20. Không đánh dấu hoàn thành khi chưa báo cáo kiểm thử bỏ qua, lý do, rủi ro và kế hoạch kiểm lại.
 21. Windows với Python 3.12 là môi trường triển khai chính. Các kết quả kiểm thử chỉ trên Linux không được coi là bằng chứng đầy đủ cho khả năng tương thích với Windows. Mọi khía cạnh đặc thù của từng nền tảng — bao gồm quản lý tài nguyên, khóa tệp, xử lý đường dẫn, mã hóa và hành vi của bảng điều khiển (console) — đều phải được xác minh một cách rõ ràng trước khi phát hành.
 
+## Definition of Done cho mỗi tính năng
+
+- [ ] Functional tests chứng minh luồng chính và lỗi có kiểm soát.
+- [ ] Regression tests so sánh CLI, web, RAG và dữ liệu gốc trước/sau.
+- [ ] Security checks độc lập xác nhận quyền, mạng, đầu vào và từ chối mặc định.
+- [ ] Privacy checks xác nhận cách ly, hạn lưu và không lộ dữ liệu.
+- [ ] Performance checks đo thời gian, RAM/VRAM, dung lượng và ngưỡng dừng so với mốc trước.
+- [ ] Documentation cập nhật hướng dẫn, mô hình đe dọa, kết quả và phần chưa thử.
+- [ ] Rollback plan xác định ngưỡng quay lui, người phụ trách và bằng chứng diễn tập. Nếu thiếu bằng chứng, ghi trạng thái chờ xác minh.
+
 ## Điều kiện nghiệm thu
 
 Kiểm tra luồng chính, lỗi, quyền, riêng tư và hồi quy trên fixture cách ly. Giữ nguồn nguyên vẹn. Báo số đo, giới hạn, người phụ trách và cách quay lui trong PR. Khi không áp dụng, nêu lý do. Không tạo thêm báo cáo trùng lặp.
