@@ -618,7 +618,7 @@ def cmd_index(args) -> None:
     (idx / INDEX_COMMIT).write_text("1", "utf-8")       # cả 3 file tạm đã ghi xong -> được phép thay
     _finish_index_commit(idx)
     kinds = Counter(c["kind"] for c in chunks)
-    log(f"Xong: {len(chunks)} đoạn ({', '.join(f'{k}: {v}' for k, v in kinds.items())}) -> {idx}")
+    log(f"Xong: {len(chunks)} đoạn ({', '.join(f'{k}: {v}' for k, v in kinds.items())})")
 
 
 def warn_duplicates(data: Path, seg_files: list[Path]) -> None:
