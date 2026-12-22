@@ -1,5 +1,16 @@
 # Lịch sử thay đổi — Trợ lý bài giảng
 
+## v2.16.0-dev — 22/12/2026 — Giao diện mới, đọc lại bài giảng và ôn tập
+
+- **Giao diện mới:** khung đọc trích đoạn gốc cạnh câu trả lời, trình phát cố định, nền tối, dùng được trên điện thoại.
+- **Đọc bài giảng:** toàn bộ lời giảng theo mốc giờ, bản dịch Nga–Việt bằng Ollama trên máy, tóm tắt máy có mốc giờ để đối chiếu (`app/transcript.py`).
+- **Ôn tập:** sơ đồ tư duy, thẻ từ vựng, thẻ khái niệm và quiz. Quiz khái niệm chỉ dùng thẻ đã duyệt (`app/study.py`).
+- **Gỡ tóm tắt bằng Claude khỏi web.** Web không còn chức năng gửi nội dung ra ngoài. Dòng lệnh `lecture_tool.py --llm claude` giữ nguyên.
+- **Sửa lỗi:** kiểm tra chéo thất bại mà không báo; hai bản ứng dụng cùng chiếm một cổng trên Windows gây báo “phiên hết hạn”.
+- Dữ liệu mới nằm trong `data/study/` và `*.translation_vi.json`. Không sửa bản ghi gốc, không đổi chỉ mục.
+
+Chưa đo trên bài giảng thật: chất lượng bản dịch, chất lượng thẻ khái niệm và thời gian chạy.
+
 ## v2.15.3-rc.2 — 22/12/2026
 
 - Thông báo dựng xong chỉ mục không còn in đường dẫn, kèm kiểm thử hồi quy (PR #5).

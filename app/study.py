@@ -101,11 +101,16 @@ def concepts(data: Path, key: str, doc: str) -> list[dict] | None:
         d = json.loads(_concept_path(data, key).read_text("utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(d, dict) or d.get("id") != key or not isinstance(d.get("cards"), list):
+        return None
     out = []
-    for c in d.get("cards") or [] if isinstance(d, dict) and d.get("id") == key else []:
+    for c in d["cards"]:
+        if not isinstance(c, dict) or not all(isinstance(c.get(k), str) for k in ("q_ru", "a_vi")) \
+                or not transcript.is_time(c.get("t")):
+            continue
         cid = hashlib.sha256(f"{key}|{c['q_ru']}|{c['a_vi']}".encode("utf-8")).hexdigest()[:16]
-        out.append({"id": cid, "ru": transcript.plain_math(c["q_ru"]), "q_vi": transcript.plain_math(c.get("q_vi", "")),
-                    "vi": transcript.plain_math(c["a_vi"]), "more": "", "quote": c.get("quote", ""),
+        out.append({"id": cid, "ru": transcript.plain_math(c["q_ru"]), "q_vi": transcript.plain_math(str(c.get("q_vi") or "")),
+                    "vi": transcript.plain_math(c["a_vi"]), "more": "", "quote": str(c.get("quote") or ""),
                     "refs": [{"id": key, "doc": doc, "start": c["t"]}]})
     return out
 

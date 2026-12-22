@@ -117,6 +117,12 @@ class TestTranscript(unittest.TestCase):
                           (r"$B_{max} \approx 2,41$", "B_max ≈ 2,41"), ("giá 5$ và 7", "giá 5$ và 7"), ("không có", "không có")):
             self.assertEqual(transcript.plain_math(src), want)
 
+    def test_odd_translation_items_ignored(self):
+        cid = transcript._digest(transcript.load(self.data, KEY)["rows"][0]["text"])
+        for item in ('"x"', "5", '{"vi": "a", "numbers": "ab"}'):
+            self.tr.write_text('{"items": {"%s": %s}}' % (cid, item), "utf-8")
+            self.assertEqual(transcript.load(self.data, KEY)["rows"][0]["numbers"], [])
+
     def test_missing_numbers(self):
         self.assertEqual(transcript.missing_numbers("задание 3,7 и 15 января", "bài 3.7 ngày 15 tháng 1"), [])
         self.assertEqual(transcript.missing_numbers("длина 12 м, сила 5", "chiều dài 21 m, lực 5"), ["12"])

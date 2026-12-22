@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -67,6 +68,10 @@ def _meta(p: Path) -> dict:
         return m if isinstance(m, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def is_time(x) -> bool:
+    return type(x) in (int, float) and math.isfinite(x) and x >= 0
 
 
 def _subject(key: str) -> str:
@@ -133,8 +138,9 @@ def load(data: Path, key: str) -> dict | None:
         items, error = {}, "Không đọc được tệp bản dịch. Bản gốc không bị ảnh hưởng."
     rows, prev = [], 0.0
     for n, s in enumerate(segs):
-        t = items.get(_digest(s["text"])) or {}
-        rows.append({"n": n, **s, "vi": str(t.get("vi") or ""), "numbers": t.get("numbers") or [],
+        t = items.get(_digest(s["text"]))
+        t = t if isinstance(t, dict) else {}
+        rows.append({"n": n, **s, "vi": str(t.get("vi") or ""), "numbers": [str(x) for x in t["numbers"]] if isinstance(t.get("numbers"), list) else [],
                      "gap": round(s["start"] - prev) if s["start"] - prev > GAP_SEC else 0})
         prev = max(prev, s["end"])
     m = _meta(p)
@@ -194,13 +200,13 @@ def summary(data: Path, key: str) -> dict | None:
     txt = lambda v: plain_math(str(v or "").strip())
     items = lambda v: [t for t in map(txt, v if isinstance(v, list) else []) if t]
     sections, terms, seen = [], [], set()
-    for s in d.get("sections") or []:
-        if not isinstance(s, dict) or type(s.get("start")) not in (int, float):
+    for s in d["sections"] if isinstance(d.get("sections"), list) else []:
+        if not isinstance(s, dict) or not is_time(s.get("start")):
             continue
         own = []
         sections.append({"start": s["start"], "end": s.get("end"), "title": txt(s.get("title")),
                          "points": items(s.get("points")), "admin": txt(s.get("admin")), "terms": own})
-        for t in s.get("terms") or []:
+        for t in s["terms"] if isinstance(s.get("terms"), list) else []:
             name = re.sub(r"\s*\(.*?\)\s*", " ", str(t.get("term") or "")).strip() if isinstance(t, dict) else ""
             if not name:
                 continue

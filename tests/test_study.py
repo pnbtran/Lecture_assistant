@@ -117,6 +117,19 @@ class TestStudy(unittest.TestCase):
         with self.assertRaises(ValueError):
             study.generate(self.data, "../x")
 
+    def test_corrupt_files_do_not_break_tab(self):
+        summ = self.data / "lecture_out" / (A + ".summary.json")
+        for raw in ("", "null", "[]", '{"sections": 5}', '{"sections": [1, {"start": "a"}, {"start": NaN}]}',
+                    '{"sections": [{"start": 1, "terms": 5, "points": {"a": 1}}]}',
+                    '{"sections": [{"start": 1, "terms": [{"term": 5, "explain": [1]}, null]}], "takeaways": "x"}'):
+            summ.write_text(raw, "utf-8")
+            json.dumps(study.build(self.data, "динамика"), allow_nan=False)
+        p = study._concept_path(self.data, B)
+        p.parent.mkdir(parents=True)
+        for cards in ("5", "[1]", "[{}]", '[{"q_ru": 1, "a_vi": 2, "t": "x"}]', '[{"q_ru": "a", "a_vi": "b", "t": NaN}]'):
+            p.write_text('{"id": "%s", "cards": %s}' % (B, cards), "utf-8")
+            self.assertEqual(study.build(self.data, "динамика")["concepts"], [])
+
     def test_corrupt_progress_kept(self):
         p = self.data / "study" / "progress.json"
         p.parent.mkdir()
