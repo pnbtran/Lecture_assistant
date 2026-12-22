@@ -175,6 +175,13 @@ class TestOptions(unittest.TestCase):
         self.assertEqual([h["id"] for h in no], [h["id"] for h in base])   # không có model -> như baseline
 
 
+class TestWordPattern(unittest.TestCase):
+    def test_letters_only_latin_vietnamese_russian(self):
+        # CodeQL: dải À-ỹ (U+00C0–U+1EF9) từng trùm cả Hy Lạp, Ả Rập, Hebrew… — nay chỉ Latin có dấu + Nga
+        self.assertEqual(retrieval._wordset("Đường lực cắt — эпюра Ёлки αβγδ שלום مرحبا 123"),
+                         {"đường", "lực", "cắt", "эпюра", "ёлки", "123"})
+
+
 class TestMetadataFilter(unittest.TestCase):
     def test_date_kind_subject(self):
         chunks = [{"kind": "lecture", "doc": "27.11 динамика", "file": "lecture_out/динамика/x"},

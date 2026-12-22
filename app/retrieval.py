@@ -134,7 +134,7 @@ def fuse(dense: np.ndarray, bm25_lists: list[np.ndarray], phrase: np.ndarray | N
     return rrf
 
 
-_WORD = re.compile(r"[А-Яа-яЁёA-Za-zÀ-ỹ0-9]{3,}")
+_WORD = re.compile(r"[А-Яа-яЁёA-Za-zÀ-ɏḀ-ỿ0-9]{3,}")    # chữ Nga + Latin (kể cả tiếng Việt có dấu)
 
 
 def _wordset(text: str) -> set:
