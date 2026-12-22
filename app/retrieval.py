@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
@@ -134,11 +135,16 @@ def fuse(dense: np.ndarray, bm25_lists: list[np.ndarray], phrase: np.ndarray | N
     return rrf
 
 
-_WORD = re.compile(r"[А-Яа-яЁёA-Za-zÀ-ɏḀ-ỿ0-9]{3,}")    # chữ Nga + Latin (kể cả tiếng Việt có dấu)
+# Chữ cái được coi là một phần của từ — mỗi dải một khối Unicode, KHÔNG chồng lấn (CodeQL py/overly-large-range):
+#   0-9 · A-Z a-z (tiếng Anh) · А-Я а-я Ё ё (tiếng Nga) · À-Ö Ø-ö ø-ɏ (Latin-1 + Latin mở rộng A/B, bỏ × và ÷)
+#   Ḁ-ỿ (Latin mở rộng bổ sung: chữ tiếng Việt có dấu) · U+0300–U+036F (dấu kết hợp, khi văn bản ở dạng tách NFD).
+_LETTERS = "0-9A-Za-zА-Яа-яЁёÀ-ÖØ-öø-ɏḀ-ỿ\u0300-\u036f"
+_WORD = re.compile(f"[{_LETTERS}]{{3,}}")     # tối thiểu 3 ký tự — như trước
 
 
 def _wordset(text: str) -> set:
-    return {w.lower() for w in _WORD.findall(text)}
+    # Chuẩn hoá NFC trước: 'ệ' gõ dạng tách (e + ̣ + ̂) hay dạng dựng sẵn đều cho cùng một từ.
+    return {w.lower() for w in _WORD.findall(unicodedata.normalize("NFC", text or ""))}
 
 
 def jaccard(a: set, b: set) -> float:

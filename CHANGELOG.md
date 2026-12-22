@@ -3,6 +3,19 @@
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 Tài liệu đánh giá kiến trúc & lộ trình: `docs\AUDIT_REPORT.md`, `docs\ARCHITECTURE.md`, `docs\ROADMAP.md`, `docs\EVALUATION_PLAN.md`.
 
+## v2.15.1-dev — 22/12/2026 — Sửa cảnh báo CodeQL (không tắt / không bỏ qua cảnh báo nào)
+- **HIGH `app/claude_web.py`** (py/weak-sensitive-data-hashing): lượt duyệt gửi Claude lưu SHA-256 của
+  `ANTHROPIC_API_KEY` để phát hiện khóa bị đổi giữa lúc xem trước và lúc gửi. Đây là *dấu vân tay để so khớp*, không
+  phải xác thực hay lưu mật khẩu, nhưng không cần băm khóa: nay giữ **tham chiếu** tới khóa sẵn có trong tiến trình
+  (`KeyBinding`: che khi in, không tuần tự hoá/sao chép được, so bằng `hmac.compare_digest`, xoá sau MỘT lần so,
+  khi huỷ hoặc hết hạn). Phiên, vé, mã 6 số, digest và khóa lúc gửi đều so thời gian hằng, sai kiểu -> từ chối (403).
+  Hành vi giữ nguyên: đổi/gỡ khóa -> 403, không gửi.
+- **MEDIUM `app/retrieval.py`, `tests/_helpers.py`** (py/overly-large-range): dải `À-ỹ` (U+00C0–U+1EF9) trùm cả chữ Nga,
+  Hy Lạp, Do Thái, Ả Rập… Nay các khối không chồng lấn: `0-9 A-Z a-z А-Я а-я Ё ё À-Ö Ø-ö ø-ɏ Ḁ-ỿ` (+ dấu kết hợp
+  U+0300–U+036F), bỏ `×`/`÷`; chuẩn hoá NFC trước khi tách từ; giữ độ dài tối thiểu 3. Từ tách ra cho tiếng Nga/Việt/Anh
+  giống hệt trước (kiểm trên bộ câu thử); văn bản dạng NFD nay cho cùng kết quả như NFC.
+- Kiểm thử: `tests/test_codeql_remediation.py` (20 ca, gồm kiểm tĩnh “không hàm băm nào nhận khóa API” trên mọi module).
+
 ## v2.15.0-dev — 21/12/2026 — Academic Assignment Intelligence (nhánh `dev/v2.13-v2.15`, chưa merge)
 - **`app/assignments.py`**: phát hiện yêu cầu của giảng viên từ bản phiên âm tiếng Nga bằng LUẬT (không gọi model,
   không mạng): bài tập về nhà, bài bắt buộc / không bắt buộc, sửa bài, hạn nộp, thi, консультация, защита,

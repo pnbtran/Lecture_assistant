@@ -19,7 +19,7 @@ if str(APP) not in sys.path:
 import rag  # noqa: E402
 
 DIM = 64
-WORD = re.compile(r"[A-Za-zА-Яа-яЁёÀ-ɏḀ-ỿ0-9]+")
+WORD = re.compile(r"[0-9A-Za-zА-Яа-яЁёÀ-ÖØ-öø-ɏḀ-ỿ]+")   # các khối không chồng lấn; chỉ dùng cho vector giả
 
 
 def fake_vec(text: str) -> list[float]:

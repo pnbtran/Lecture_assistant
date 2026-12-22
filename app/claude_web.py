@@ -1,6 +1,7 @@
 """One private lecture per authenticated local session. No background sends."""
 from dataclasses import dataclass, field
 import hashlib
+import hmac
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,48 @@ from types import SimpleNamespace
 
 import claude_optin as api
 import lecture_tool as lt
+
+
+class KeyBinding:
+    """Ràng buộc lượt duyệt với ĐÚNG khóa API có lúc xem trước (để phát hiện khóa bị đổi/gỡ trước khi gửi).
+
+    Không băm, không sao chép khóa: chỉ giữ tham chiếu tới chuỗi đã có sẵn trong os.environ của tiến trình này
+    (trước đây là SHA-256 của khóa — CodeQL py/weak-sensitive-data-hashing). So khớp thời gian hằng.
+    Không in ra được (repr che), không pickle/deepcopy/JSON được, và bị xoá ngay sau một lần so khớp.
+    """
+    __slots__ = ("_key",)
+
+    def __init__(self, key):
+        if not isinstance(key, str) or not key:
+            raise PermissionError()
+        self._key = key
+
+    def matches(self, key) -> bool:
+        current = self._key
+        return (isinstance(current, str) and isinstance(key, str) and bool(key)
+                and hmac.compare_digest(current.encode("utf-8"), key.encode("utf-8")))
+
+    def forget(self):
+        self._key = None
+
+    def __repr__(self):
+        return "KeyBinding(<redacted>)"
+
+    __str__ = __repr__
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("KeyBinding không được tuần tự hoá")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("KeyBinding không được sao chép")
+
+    def __copy__(self):
+        raise TypeError("KeyBinding không được sao chép")
+
+
+def _same(a, b) -> bool:
+    """So chuỗi thời gian hằng; sai kiểu -> False (không ném lỗi)."""
+    return isinstance(a, str) and isinstance(b, str) and hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
 
 
 @dataclass
@@ -28,7 +71,14 @@ class Review:
     ticket: str = ""
     code: str = ""
     deadline: float = 0.0
-    credential: str = field(default="", repr=False)
+    credential: KeyBinding | None = field(default=None, repr=False, compare=False)
+
+
+def drop_key(review):
+    """Huỷ ràng buộc khóa của một lượt duyệt đã kết thúc (hết hạn / huỷ)."""
+    if review is not None and review.credential is not None:
+        review.credential.forget()
+        review.credential = None
 
 
 def audit(review, status):
@@ -94,6 +144,7 @@ class WebReview:
             if self.current and self.current.ticket == ticket:
                 pending = self.current
                 self.clear()
+                drop_key(pending)
                 try:
                     audit(pending, "expired")
                 except OSError:
@@ -110,7 +161,8 @@ class WebReview:
         previous = r.code
         while r.code == previous:
             r.code = f"{secrets.randbelow(1000000):06d}"
-        r.credential = hashlib.sha256(os.environ["ANTHROPIC_API_KEY"].encode()).hexdigest()
+        drop_key(r)                                                       # lượt xem trước cũ (sau khi che chữ)
+        r.credential = KeyBinding(os.environ.get("ANTHROPIC_API_KEY"))   # thiếu khóa -> PermissionError
         now = time.monotonic()
         ttl = min(120.0, expires - now)       # tính trực tiếp: tránh sai số (now+120)-now > 120
         r.deadline = now + ttl
@@ -135,6 +187,7 @@ class WebReview:
             if self.current and now >= self.current.deadline:
                 old = self.current
                 self.clear()
+                drop_key(old)
                 audit(old, "expired")
             if action == "files" and not body:
                 files = catalog(data, extensions)
@@ -161,11 +214,11 @@ class WebReview:
                 return self.preview(Review(session, source, folder, body["model"], body["lang"], chunks), expires), 200
 
             r = self.current
-            if (not r or r.session != session or not isinstance(body.get("ticket"), str)
-                    or not secrets.compare_digest(r.ticket.encode(), body["ticket"].encode())):
+            if (not r or not _same(r.session, session) or not _same(r.ticket, body.get("ticket"))):
                 return {"error":"Lượt duyệt đã hết hạn hoặc không hợp lệ."}, 409
             self.clear()  # Consume the ticket before any I/O, including an attempted send.
             if action == "cancel":
+                drop_key(r)
                 audit(r, "denied")
                 return {"state":"cancelled"}, 200
             if action == "redact" and set(body) == {"ticket","phrase"}:
@@ -177,17 +230,21 @@ class WebReview:
                 audit(r,"denied")
                 return {"error":"Không tìm thấy cụm cần che trong lời giảng. Đã hủy lượt."}, 400
             key = os.getenv("ANTHROPIC_API_KEY", "")
+            binding, r.credential = r.credential, None      # mỗi ràng buộc khóa chỉ được so MỘT lần
+            key_ok = binding is not None and binding.matches(key)
+            if binding is not None:
+                binding.forget()
             if (action != "confirm" or set(body) != {"ticket","code","consent","digest"}
-                    or not key or hashlib.sha256(key.encode()).hexdigest() != r.credential
-                    or body["consent"] is not True or body["code"] != r.code
-                    or body["digest"] != hashlib.sha256(r.body.encode("utf8")).hexdigest()
+                    or not key_ok
+                    or body["consent"] is not True or not _same(body["code"], r.code)
+                    or not _same(body["digest"], hashlib.sha256(r.body.encode("utf8")).hexdigest())
                     or api.private_payload(r.source,r.model,r.text,r.lang) != r.body):
                 audit(r, "denied")
                 return {"error":"Xác nhận không khớp. Đã hủy lượt."}, 403
             deadline = min(r.deadline, expires)
             audit(r,"approved")
             try:
-                if time.monotonic() >= deadline or os.getenv("ANTHROPIC_API_KEY") != key:
+                if time.monotonic() >= deadline or not _same(os.getenv("ANTHROPIC_API_KEY"), key):
                     audit(r, "invalidated")
                     return {"error":"Quyền gửi đã hết hiệu lực."}, 403
                 note = api.send(r.body.encode("utf8"), key, deadline=deadline)
