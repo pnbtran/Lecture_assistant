@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import secrets
+import socket
 from http.cookies import SimpleCookie, CookieError
 import urllib.parse
 import webbrowser
@@ -467,7 +468,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, b"""<!doctype html><meta charset=utf-8><body>
 <script>const code=location.hash.slice(1);history.replaceState(null,"","/open");
 fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body:code})
-.then(r=>{if(r.ok)location.replace("/");else document.body.textContent="Phien het han. Mo lai ung dung."})</script>""", "text/html; charset=utf-8")
+.then(r=>{if(r.ok)location.replace("/");else document.body.textContent="Khong mo duoc phien. Dong moi cua so tro ly dang chay, roi mo lai ung dung. Khong tai lai trang nay."})</script>""", "text/html; charset=utf-8")
         if not self._authorized():
             return self._send(403, b"forbidden", "text/plain")
         if path in ("/", "/index.html"):
@@ -1877,9 +1878,23 @@ $("tAddSave").onclick=async()=>{const s=$("tSubj").value;
 """
 
 
+class Server(ThreadingHTTPServer):
+    """Mỗi cổng chỉ một bản. http.server bật SO_REUSEADDR: trên Windows điều đó cho HAI tiến trình cùng nghe một cổng,
+    trang mới có thể bị bản cũ trả lời -> "phiên hết hạn"."""
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def main():
     global BOOT_DEADLINE
-    srv = ThreadingHTTPServer((HOST, PORT), H)
+    try:
+        srv = Server((HOST, PORT), H)
+    except OSError:
+        sys.exit(f"Cổng {PORT} đang được dùng. Trợ lý có thể đang mở ở cửa sổ khác: đóng cửa sổ đó rồi mở lại.")
     BOOT_DEADLINE = time.monotonic() + 120
     url = f"http://{HOST}:{PORT}/"
     print(f"Trợ lý bài giảng đang chạy: {url}")

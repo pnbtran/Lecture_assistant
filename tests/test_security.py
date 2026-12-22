@@ -204,6 +204,15 @@ class Cases(unittest.TestCase):
         h._send = Mock()
         return h
 
+    def test_one_server_per_port(self):
+        """Bản thứ hai trên cùng cổng phải bị từ chối (Windows từng cho hai bản cùng nghe)."""
+        first = app.Server(("127.0.0.1", 0), app.H)
+        try:
+            with self.assertRaises(OSError):
+                app.Server(first.server_address, app.H)
+        finally:
+            first.server_close()
+
     def test_session_once(self):
         h = self.handler("/session", b"synthetic", "")
         h.do_POST()
