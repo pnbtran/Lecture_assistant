@@ -47,6 +47,8 @@ và **faster-whisper** (CTranslate2, GPU).
 | `app/watch.py` | Phát hiện ghi âm mới, khoá `.auto.lock` | — |
 | `app/eval.py` | Chấm điểm trên `data/eval/questions.txt` | rag |
 | `app/bench.py` | So cấu hình Whisper (ký tự/phút) | faster-whisper |
+| `app/transcript.py` | Đọc lại lời giảng theo mốc giờ, dịch Nga–Việt, đọc tóm tắt máy | lecture_tool, rag, Ollama |
+| `app/study.py` | Từ vựng, sơ đồ tư duy, thẻ khái niệm, tiến độ ôn tập | transcript, exam, Ollama |
 | `app/security_check.py` | Kiểm tra cổng, biến môi trường, phiên bản, lỗ hổng gói (gửi tên+phiên bản gói tới PyPI) | requests |
 | `setup.ps1`, `*.bat` | Cài môi trường dùng chung `D:\research_assistant\runtime`, khởi chạy | PowerShell, cmd |
 

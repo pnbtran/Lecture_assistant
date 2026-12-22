@@ -109,6 +109,75 @@ class Cases(unittest.TestCase):
         self.assertTrue(all(c.kwargs["local_files_only"] for c in model.call_args_list))
         self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
 
+    def test_workspace_controls(self):
+        markup = app.PAGE.split("<script>", 1)[0]
+        ids = re.findall(r' id="([^"]+)"', markup)
+        self.assertEqual(len(ids), len(set(ids)))
+        for key in ("q", "ask", "subj", "lang", "refine", "doc", "dfrom", "dto", "kind",
+                    "save", "check", "strict", "second", "tabAsk", "tabTasks", "btnIndex",
+                    "firstIndex", "btnProc", "btnExam"):
+            self.assertIn(key, ids)
+        self.assertIn('id="welcome" hidden', markup)
+        self.assertIn('id="save">', markup)
+        self.assertIn('id="check" checked', markup)
+
+    def test_no_cloud_in_web(self):
+        """Claude đã gỡ khỏi giao diện web: không nút, không API, không địa chỉ ngoài."""
+        self.assertNotIn("claude", app.PAGE.lower())
+        self.assertNotIn("anthropic", app.PAGE.lower())
+        self.assertNotIn("https://", app.PAGE)
+        self.assertFalse(hasattr(app, "claude_web"))
+        self.assertFalse((ROOT/"app"/"claude_web.py").exists())
+
+    def test_study_tab(self):
+        self.assertIn('id="paneStudy" hidden', app.PAGE)
+        for x in ("esc(c.ru)", "esc(vi(c))", "esc(c.more)", "esc(s.title)", "esc(x.overview",
+                  "esc(c.quote)", "esc(q.c.quote)", "esc(ask)", "esc(q.c.more)"):
+            self.assertIn(x, app.PAGE)
+        markup = app.PAGE.split("<script>", 1)[0]
+        ids = re.findall(r' id="([^"]+)"', markup)
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_math_is_local_and_safe(self):
+        """Công thức vẽ bằng MathML của trình duyệt: không thư viện, không mạng, không chèn HTML."""
+        js = app.PAGE.split("// ---- Công thức LaTeX -> MathML", 1)[1].split("// ---- Ôn tập", 1)[0]
+        for bad in ("innerHTML", "insertAdjacentHTML", "outerHTML", "fetch(", "eval(", "import("):
+            self.assertNotIn(bad, js)
+        self.assertEqual(js.count("http"), 1)                       # chỉ có tên không gian MathML
+        self.assertIn('const MNS="http://www.w3.org/1998/Math/MathML"', js)
+        self.assertIn("textContent", js)
+        self.assertIn("script,style,textarea,input", js)            # không đụng ô nhập
+
+    def test_lecture_log(self):
+        markup = app.PAGE.split("<script>", 1)[0]
+        for key in ("tabLog", "logPick", "logMode", "logClock", "logFollow", "logFind", "logGo", "logRows"):
+            self.assertIn('id="' + key + '"', markup)
+        self.assertIn('id="paneLog" hidden', markup)
+        self.assertIn('id="logStop" hidden', markup)
+        self.assertIn("[hidden]{display:none!important}", markup)   # nút .primary từng vẫn hiện dù đã ẩn
+        self.assertIn('<p lang="ru">${esc(x.text)}</p>', app.PAGE)
+        self.assertIn('<p lang="vi">${esc(x.vi)}</p>', app.PAGE)
+
+    def test_lecture_summary_is_labelled(self):
+        self.assertIn('id="logSum" hidden', app.PAGE)
+        self.assertIn("Tóm tắt do máy viết, có thể sai", app.PAGE)
+        for x in ("esc(d.overview)", "esc(x.admin)", "esc(x.title)", "esc(x.explain)", "esc(x.term)"):
+            self.assertIn(x, app.PAGE)
+
+    def test_citation_reader(self):
+        markup = app.PAGE.split("<script>", 1)[0]
+        for key in ("sourceTabs", "evidence", "toAnswer", "rewind", "replay", "forward",
+                    "rate", "closeAudio", "newQuestion"):
+            self.assertIn('id="' + key + '"', markup)
+        self.assertIn('id="reader" hidden', markup)
+        self.assertIn('id="audio" controls preload="none"', markup)
+        self.assertNotIn("autoplay", markup.lower())
+        self.assertIn("esc(x.text)", app.PAGE)
+        self.assertIn("esc(answerQuestion)", app.PAGE)
+        # lỗi kiểm tra chéo phải hiện trong câu trả lời (ô hỏi đang ẩn); vẽ lại không được ẩn ô hỏi đang gõ
+        self.assertIn("else checkFailed(", app.PAGE)
+        self.assertIn('if(!document.body.classList.contains("reading"))$("questionBox").hidden=true', app.PAGE)
+
     def test_launchers(self):
         for f in ROOT.glob("*.bat"):
             s = f.read_text(encoding="utf-8")
@@ -144,6 +213,15 @@ class Cases(unittest.TestCase):
         h.rfile = io.BytesIO(raw or b"")
         h._send = Mock()
         return h
+
+    def test_one_server_per_port(self):
+        """Bản thứ hai trên cùng cổng phải bị từ chối (Windows từng cho hai bản cùng nghe)."""
+        first = app.Server(("127.0.0.1", 0), app.H)
+        try:
+            with self.assertRaises(OSError):
+                app.Server(first.server_address, app.H)
+        finally:
+            first.server_close()
 
     def test_session_once(self):
         h = self.handler("/session", b"synthetic", "")

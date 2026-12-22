@@ -803,16 +803,48 @@ class LLM:
         raise ValueError(self.kind)
 
 
+# Model hay viết LaTeX trong JSON với MỘT dấu \ . "\beta", "\frac", "\tau" vẫn là JSON hợp lệ (\b \f \t) nên chữ bị
+# hỏng âm thầm: <backspace>eta. "\nu" chỉ sửa trong $…$, vì ngoài công thức có thể là xuống dòng rồi tới chữ "u".
+_TEX_BFRT = ("beta", "bar", "big", "binom", "boldsymbol", "frac", "forall", "rho", "right", "rightarrow", "rangle",
+             "tau", "theta", "text", "times", "tan", "tilde", "to")
+_TEX_N = ("nu", "neq", "ne", "nabla")
+_ONE = r"(?<!\\)((?:\\\\)*)\\"                                  # dấu \ lẻ
+_RAW_BFRT = re.compile(_ONE + "(?=(?:" + "|".join(_TEX_BFRT) + ")(?![a-zA-Z]))")
+_RAW_N = re.compile(_ONE + "(?=(?:" + "|".join(_TEX_N) + ")(?![a-zA-Z]))")
+_RAW_BAD = re.compile(_ONE + r'(?![\\"/bfnrtu])')              # \omega, \, … không phải JSON hợp lệ
+_CTRL = {"b": "\b", "f": "\f", "r": "\r", "t": "\t", "n": "\n"}
+_MATH = re.compile(r"\$[^$]{1,400}\$")
+
+
+def mend_tex(text: str) -> str:
+    """Chữ đã lưu bị hỏng: <backspace>eta -> \\beta. Chỉ nhận đúng tên lệnh LaTeX."""
+    for cmd in _TEX_BFRT:
+        text = re.sub(_CTRL[cmd[0]] + cmd[1:] + "(?![a-zA-Z])", lambda m, c=cmd: "\\" + c, text)
+
+    def inner(m):
+        s = m[0]
+        for cmd in _TEX_N:
+            s = re.sub("\n" + cmd[1:] + "(?![a-zA-Z])", lambda k, c=cmd: "\\" + c, s)
+        return s
+    return _MATH.sub(inner, text)
+
+
+def _loads(t: str):
+    double = lambda m: m[1] + "\\\\"
+    t = _RAW_BAD.sub(double, _RAW_BFRT.sub(double, t))
+    return json.loads(_MATH.sub(lambda m: _RAW_N.sub(double, m[0]), t))
+
+
 def parse_json(text: str):
     t = text.strip()
     t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t)
     try:
-        return json.loads(t)
+        return _loads(t)
     except json.JSONDecodeError:
         m = re.search(r"\{.*\}", t, re.DOTALL)
         if m:
             try:
-                return json.loads(m.group(0))
+                return _loads(m.group(0))
             except json.JSONDecodeError:
                 return None
     return None
