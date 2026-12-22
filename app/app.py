@@ -33,6 +33,7 @@ import boards  # noqa: E402
 import lecture_tool as lt  # noqa: E402
 import feedback
 import assignments  # v2.15: nhiệm vụ học tập
+import transcript
 import rag  # noqa: E402
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("RA_PORT", "8765"))
@@ -159,6 +160,10 @@ def safe_under(base: Path, rel: str) -> Path | None:
         return None
 
 
+def audio_url(a: Path) -> str:
+    return "/media/lectures/" + urllib.parse.quote(str(a.relative_to(DATA / "lectures")).replace("\\", "/"))
+
+
 def source_payload(c: dict, n: int) -> dict:
     d = {"n": n, "kind": c["kind"], "doc": c["doc"], "label": rag.cite_label(c), "subject": c.get("subject", ""),
          "text": re.sub(r"\s+", " ", c["text"]).strip()[:1200]}
@@ -168,7 +173,7 @@ def source_payload(c: dict, n: int) -> dict:
         d["start"] = float(c["start"])
         a = audio_for(c["doc"])
         if a:
-            d["audio"] = "/media/lectures/" + urllib.parse.quote(str(a.relative_to(DATA / "lectures")).replace("\\", "/"))
+            d["audio"] = audio_url(a)
         if c["kind"] == "board" and c.get("image"):
             d["images"] = [{"url": media_url(c["image"]), "t": float(c["start"])}]
         elif c["kind"] == "lecture":                   # ảnh bảng chụp trong lúc thầy nói đoạn này (+ 5 phút sau)
@@ -290,6 +295,7 @@ def save_settings(**kw) -> None:
 
 
 AUTO = {"last": "", "pending": 0}
+TRANSLATE_JOB = "Dịch bản ghi sang tiếng Việt"
 
 
 def auto_loop():
@@ -494,6 +500,10 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json(TASK or {})
         if path.startswith("/api/assignments"):
             return self._assign_get(path, urllib.parse.parse_qs(u.query))
+        if path == "/api/transcripts":
+            return self._json(transcript.lessons(DATA))
+        if path == "/api/transcript":
+            return self._transcript(str((urllib.parse.parse_qs(u.query).get("id") or [""])[0]))
         if path == "/api/history":
             return self._json(list(reversed(read_tail_jsonl(INDEX / "lecture_history.jsonl", 50))))
         self._send(404, b"not found", "text/plain")
@@ -540,6 +550,25 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json(result, status)
         if u.path.startswith("/api/assignments/"):
             return self._assign_post(u.path[len("/api/assignments/"):], body)
+        if u.path == "/api/transcript/translate":
+            key, only = body.get("id"), body.get("n")
+            if not isinstance(key, str) or len(key) > 1000 or (only is not None and type(only) is not int):
+                return self._json({"error": "Yêu cầu không hợp lệ"}, 400)
+            d = transcript.load(DATA, key)
+            if not d or (only is not None and not 0 <= only < len(d["rows"])):
+                return self._json({"error": "Không có bài hoặc đoạn này."}, 404)
+            if d["error"]:
+                return self._json({"error": d["error"]}, 409)
+
+            def work():
+                transcript.STOP.clear()
+                transcript.translate(DATA, key, only)
+            ok = run_job(TRANSLATE_JOB, work)
+            return self._json({"started": ok, "busy": not ok} | ({} if ok else {"error": f"Đang bận: {JOB['name']}."}),
+                              200 if ok else 409)
+        if u.path == "/api/transcript/stop":
+            transcript.STOP.set()
+            return self._json({"ok": True})
         if u.path == "/api/feedback":
             fb, error = feedback.validate(body)
             if error:
@@ -585,6 +614,15 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             ok = run_job("Phiên âm + tóm tắt bài mới", lambda: job_lectures(subject, lang))
             return self._json({"started": ok, "busy": not ok})
         self._send(404, b"not found", "text/plain")
+
+    def _transcript(self, key: str):
+        d = transcript.load(DATA, key)
+        if not d:
+            return self._json({"error": "Không có bài này."}, 404)
+        a = audio_for(d["doc"])
+        mine = JOB["name"] == TRANSLATE_JOB and transcript.STATE["id"] == key
+        return self._json(d | {"audio": audio_url(a) if a else "", "busy": JOB["running"],
+                               "job": dict(transcript.STATE) | {"running": JOB["running"], "ok": JOB["ok"]} if mine else None})
 
     def _ask(self, body: dict):
         q = str(body.get("question") or "").strip()
@@ -763,7 +801,7 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
 
 PAGE = r"""<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Trợ lý bài giảng · 2.15.3-rc.2</title>
+<title>Trợ lý bài giảng · 2.16.0-dev</title>
 <style>
 :root{--bg:#f7f6f3;--card:#fff;--text:#1f1e1c;--muted:#6b6963;--line:#e4e1da;--accent:#2f5fb3;--accent-bg:#e8eefa;
 --ok:#2e6b1f;--ok-bg:#eaf3de;--warn:#8a5a00;--warn-bg:#fdf1d8;--bad:#9b2c2c;--bad-bg:#fbe9e9;--radius:10px}
@@ -963,12 +1001,34 @@ body.listening{padding-bottom:190px}
 #result .answer .cite{vertical-align:2px}
 #reader:focus{outline:2px solid var(--accent)}
 @media(max-width:720px){#paneAsk:has(#questionBox[hidden]) #newQuestion{float:none;margin:0 0 12px auto}}
+
+[hidden]{display:none!important}
+body.inlog aside,body.inlog #newQuestion{display:none}
+body.inlog .wrap{grid-template-columns:minmax(0,1fr)!important}
+.logbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px}.logbar label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+#logPick{max-width:min(460px,100%);color:var(--text)}#logFind{flex:1 1 180px;max-width:280px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}.seg button{border:0;border-radius:0;font-size:14px;padding:7px 13px}
+.seg button[aria-pressed=true]{background:var(--cta);color:white}
+#logTr{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);font-size:14px}
+.lhead,.lrow{display:grid;grid-template-columns:86px minmax(0,1fr) minmax(0,1fr);gap:8px 24px}
+.lhead{position:sticky;top:0;z-index:1;background:var(--card);font-size:13px;font-weight:650;color:var(--accent);padding:10px 12px;border-bottom:1px solid var(--line)}
+.lrow{padding:14px 12px;border-bottom:1px solid var(--line);border-left:3px solid transparent;scroll-margin:60px 0 190px}
+.lrow.now{background:var(--accent-bg);border-left-color:var(--accent)}
+.lrow p{margin:0;font-size:16px;line-height:1.7;overflow-wrap:anywhere}.lrow p.none{color:var(--muted);font-size:14px}
+.lrow .again{border:0;background:none;color:var(--accent);font-size:13px;padding:4px 0}
+.ltime{align-self:start;justify-self:start;font-size:13px;font-weight:600;color:var(--accent);padding:4px 8px;font-variant-numeric:tabular-nums}span.ltime{padding-left:0}
+.lgap{padding:8px 12px;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line);text-align:center}
+.lnum{display:block;font-size:13px;color:var(--warn)}
+#logRows[data-mode=ru] .vi,#logRows[data-mode=vi] .ru{display:none}
+#logRows:not([data-mode=both]) .lhead,#logRows:not([data-mode=both]) .lrow{grid-template-columns:86px minmax(0,1fr)}
+@media(max-width:720px){.lhead{display:none}#logRows .lrow{grid-template-columns:minmax(0,1fr)!important;padding:12px 4px 14px 10px}.lrow .vi{color:var(--text);border-top:1px dashed var(--line);padding-top:8px}#logRows[data-mode=vi] .lrow .vi{border:0;padding:0}.logbar label{width:100%}#logPick{flex:1}#logFind{max-width:none}}
 </style></head><body>
 <header class="mast"><div class="bar">
   <h1><span class="mark"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15"/></svg></span>Trợ lý bài giảng</h1>
   <nav class="tabs" aria-label="Khu vực học tập">
     <button id="tabAsk" class="on" aria-pressed="true" aria-controls="paneAsk"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M6 18H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 4z M7 8h10M7 12h6"/></svg>Hỏi đáp</button>
     <button id="tabTasks" aria-pressed="false" aria-controls="paneTasks"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M8 4H4v17h16V4h-4M8 2h8v5H8zM8 14l3 3 5-6"/></svg>Nhiệm vụ học tập</button>
+    <button id="tabLog" aria-pressed="false" aria-controls="paneLog"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M4 3h16v18H4zM12 3v18M7 8h2M7 12h2M15 8h2M15 12h2"/></svg>Đọc bài giảng</button>
   </nav>
   <span class="local"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M2 4h20v13H2zM9 21h6M12 17v4"/></svg>Trên máy này</span>
 </div></header>
@@ -985,6 +1045,22 @@ body.listening{padding-bottom:190px}
     </div>
     <button id="closeAudio" aria-label="Dừng và đóng trình phát">✕</button>
   </div>
+  <section id="paneLog" hidden>
+    <h2 class="heading">Đọc lại bài giảng</h2>
+    <p class="intro">Toàn bộ lời giảng theo thời gian trên lớp. Bấm mốc giờ để nghe đúng đoạn đó.</p>
+    <div class="card">
+      <div class="logbar">
+        <label>Bài <select id="logPick"></select></label>
+        <div class="seg" id="logMode" role="group" aria-label="Ngôn ngữ hiển thị"><button data-mode="both" aria-pressed="true">Song ngữ</button><button data-mode="ru" aria-pressed="false">Tiếng Nga</button><button data-mode="vi" aria-pressed="false">Tiếng Việt</button></div>
+        <label id="logClockBox" title="Theo giờ bắt đầu ghi lưu trong tệp ghi âm"><input type="checkbox" id="logClock"> giờ thật trên lớp</label>
+        <label><input type="checkbox" id="logFollow" checked> cuộn theo âm thanh</label>
+        <input id="logFind" type="search" placeholder="Tìm trong bài…" aria-label="Tìm trong bài">
+      </div>
+      <div id="logTr"><button class="primary" id="logGo">Dịch sang tiếng Việt</button><button id="logStop" hidden>Dừng dịch</button><span id="logInfo" class="muted" role="status"></span></div>
+      <div class="err" id="logErr" role="alert"></div>
+    </div>
+    <div class="card" id="logRows" data-mode="both"><span class="muted">Đang tải…</span></div>
+  </section>
   <section id="paneTasks" hidden>
     <h2 class="heading">Nhiệm vụ học tập</h2>
     <div class="card">
@@ -1253,6 +1329,7 @@ function render(r,pending){
     const meta=[x.subject,x.date,used.has(x.n)?"":"Không trích dẫn"].filter(Boolean).map(esc).join(" · ");
     let links="";
     if(audio)links+='<button class="primary hear" data-play="'+esc(x.audio)+'" data-start="'+Number(x.start)+'" data-label="'+label+'"><span aria-hidden="true">▶</span> Nghe từ '+time+'</button>';
+    if(x.kind==="lecture"&&x.start!=null)links+='<button data-log="'+esc(x.doc)+'" data-subject="'+esc(x.subject||"")+'" data-at="'+Number(x.start)+'">Đọc cả bài</button>';
     if(x.open)links+='<a class="openFile" href="'+esc(x.open)+'" target="_blank" rel="noopener">'+(x.kind==="pdf"?"Mở trang":"Mở tệp")+'</a>';
     const images=(x.images||[]).map(im=>'<a href="'+esc(im.url)+'" target="_blank" rel="noopener"><img loading="lazy" src="'+esc(im.url)+'" alt="Ảnh bảng">'+fmt(im.t)+'</a>').join("");
     quotes+='<article id="src'+n+'" hidden><div class="sourceMeta">'+kind+(time?" · "+time:"")+'</div><h3>'+label+'</h3><div class="muted">'+meta+'</div><blockquote dir="auto">'+esc(x.text)+'</blockquote><div class="thumbs">'+images+'</div><div class="row">'+links+'</div></article>';
@@ -1381,8 +1458,111 @@ const OBL={mandatory:"bắt buộc",optional:"không bắt buộc",cancelled:"đ
 const UST={pending:["t-warn","chưa xác nhận"],confirmed:["t-ok","đã xác nhận"],edited:["t-ok","đã sửa"],rejected:["t-bad","đã từ chối"]};
 const REL={duplicate:"trùng với",deadline_changed:"đổi hạn so với",cancelled:"huỷ yêu cầu ở",supplemented:"bổ sung cho"};
 let TASKS=[],REVIEWED=[];const EDIT=new Set();
-function showPane(t){$("tabAsk").setAttribute("aria-pressed",t==="ask");$("tabTasks").setAttribute("aria-pressed",t==="tasks");$("paneAsk").hidden=t!=="ask";$("paneTasks").hidden=t!=="tasks";$("tabAsk").classList.toggle("on",t==="ask");$("tabTasks").classList.toggle("on",t==="tasks");if(t==="tasks")loadTasks()}
+function showPane(t){
+  for(const [k,tab,pane] of [["ask","tabAsk","paneAsk"],["tasks","tabTasks","paneTasks"],["log","tabLog","paneLog"]]){
+    $(tab).setAttribute("aria-pressed",t===k);$(tab).classList.toggle("on",t===k);$(pane).hidden=t!==k;
+  }
+  document.body.classList.toggle("inlog",t==="log");
+  if(t==="tasks")loadTasks();
+}
 $("tabAsk").onclick=()=>showPane("ask");$("tabTasks").onclick=()=>showPane("tasks");
+// ---- Đọc lại bài giảng: Nga – Việt theo mốc thời gian ----
+let LOG=null,LOGS=[],logSeq=0,logNow=-1;
+$("tabLog").onclick=async()=>{showPane("log");await loadLogs();if(!LOG&&LOGS.length)openLog($("logPick").value)};
+async function loadLogs(){
+  try{LOGS=await (await fetch("/api/transcripts")).json()}catch(e){$("logErr").textContent="Không kết nối được tới app.";return}
+  const by={};for(const x of LOGS)(by[x.subject||"(chung)"]??=[]).push(x);
+  let last=LOG?.id;try{last=last||localStorage.getItem("ra_log")}catch(e){}
+  $("logPick").innerHTML=Object.entries(by).map(([k,v])=>`<optgroup label="${esc(k)}">`+v.map(x=>`<option value="${esc(x.id)}">${esc(x.doc)}${x.date?" · "+esc(x.date):""}${x.duration?" · "+Math.round(x.duration/60)+" phút":""}</option>`).join("")+"</optgroup>").join("");
+  if(LOGS.some(x=>x.id===last))$("logPick").value=last;
+  $("logGo").disabled=!LOGS.length;
+  if(!LOGS.length)$("logRows").innerHTML='<span class="muted">Chưa có bài nào được phiên âm. Thêm ghi âm rồi bấm “Xử lý bài giảng mới”.</span>';
+}
+async function getLog(id){const r=await fetch("/api/transcript?id="+encodeURIComponent(id));const j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j}
+async function openLog(id,at){
+  const seq=++logSeq;$("logErr").textContent="";
+  if(LOG?.id!==id)$("logRows").innerHTML='<span class="spin"></span> Đang tải…';
+  try{const j=await getLog(id);if(seq!==logSeq)return;LOG=j}catch(e){if(seq===logSeq)$("logErr").textContent="Không mở được bài: "+e.message;return}
+  try{localStorage.setItem("ra_log",id)}catch(e){}
+  $("logPick").value=id;$("logErr").textContent=LOG.error;logNow=-1;$("logFind").value="";drawLog();logStatus();
+  if(at!=null){let i=0;LOG.rows.forEach((x,n)=>{if(x.start<=at+0.5)i=n});markLog(i,true)}
+}
+function logTime(t){
+  const base=$("logClock").checked&&LOG.recorded_at?new Date(LOG.recorded_at).getTime():NaN;
+  return Number.isFinite(base)?new Date(base+t*1000).toLocaleTimeString("vi-VN",{hour12:false}):fmt(t);
+}
+function viCell(x){
+  const again=`<button class="again" data-tr="${x.n}">${x.vi?"Dịch lại":"Dịch đoạn này"}</button>`;
+  return x.vi?`<p lang="vi">${esc(x.vi)}</p>${x.numbers.length?`<span class="lnum">⚠ Số trong bản gốc chưa thấy ở bản dịch: ${x.numbers.map(esc).join(", ")}</span>`:""}${again}`:`<p class="none">Chưa dịch.</p>${again}`;
+}
+function drawLog(){
+  $("logClockBox").hidden=!LOG.recorded_at;
+  $("logRows").innerHTML='<div class="lhead"><span>Thời gian</span><span class="ru">Bản gốc tiếng Nga</span><span class="vi">Bản dịch tiếng Việt</span></div>'+LOG.rows.map(x=>
+    (x.gap?`<div class="lgap">Khoảng ${Math.round(x.gap/60)} phút không có lời ghi được</div>`:"")+
+    `<div class="lrow" data-i="${x.n}">`+(LOG.audio?`<button class="ltime" data-play="${esc(LOG.audio)}" data-start="${x.start}" data-label="${esc(LOG.doc)}" title="Nghe từ đây">${logTime(x.start)}</button>`:`<span class="ltime">${logTime(x.start)}</span>`)+
+    `<div class="ru"><p lang="ru">${esc(x.text)}</p></div><div class="vi">${viCell(x)}</div></div>`).join("");
+  findLog();
+}
+function findLog(){
+  const q=$("logFind").value.trim().normalize("NFC").toLowerCase();
+  for(const el of $("logRows").querySelectorAll(".lrow")){const x=LOG.rows[el.dataset.i];el.hidden=!!q&&!(x.text+"\n"+x.vi).normalize("NFC").toLowerCase().includes(q);el.style.display=el.hidden?"none":""}
+  for(const el of $("logRows").querySelectorAll(".lgap"))el.style.display=q?"none":"";
+}
+function logStatus(){
+  const j=LOG.job,run=!!(j&&j.running),n=LOG.rows.length;
+  $("logStop").hidden=!run;$("logGo").hidden=run||LOG.done>=n;$("logGo").disabled=LOG.busy||!!LOG.error;
+  $("logGo").textContent=LOG.done?"Dịch tiếp phần còn lại":"Dịch sang tiếng Việt";
+  for(const b of $("logRows").querySelectorAll("[data-tr]"))b.disabled=LOG.busy||!!LOG.error;
+  let m=`Đã dịch ${LOG.done}/${n} đoạn.`;
+  if(run)m=`Đang dịch trên máy: ${j.done}/${j.total} đoạn. Hỏi đáp tạm dừng trong lúc này.`;
+  else if(LOG.busy)m+=" Máy đang bận việc khác, chờ xong rồi dịch.";
+  else if(j&&j.ok===false)m+=" Dịch bị dừng. Kiểm tra Ollama rồi thử lại.";
+  else if(j&&j.failed)m+=` ${j.failed} đoạn model dịch không đạt, đã bỏ qua.`;
+  $("logInfo").textContent=m+(LOG.done?" Bản dịch máy có thể sai, hãy đối chiếu bản gốc.":"");
+}
+async function pollLog(){
+  if($("paneLog").hidden||!LOG||!(LOG.busy))return;
+  const id=LOG.id,seq=logSeq;
+  try{
+    const j=await getLog(id);if(seq!==logSeq||LOG.id!==id)return;
+    if(j.rows.length!==LOG.rows.length||j.rows.some((x,i)=>x.text!==LOG.rows[i].text)){LOG=j;drawLog()}
+    else{const old=LOG;LOG=j;j.rows.forEach((x,i)=>{if(x.vi!==old.rows[i].vi){const c=$("logRows").querySelector(`[data-i="${i}"] .vi`);if(c)c.innerHTML=viCell(x)}})}
+    logStatus();$("logErr").textContent=LOG.error;
+  }catch(e){$("logErr").textContent="Mất kết nối hoặc phiên đã hết hạn. Phần đã dịch vẫn được lưu; mở lại ứng dụng để xem."}
+}
+setInterval(pollLog,2500);
+async function trLog(n){
+  $("logErr").textContent="";
+  try{
+    const r=await fetch("/api/transcript/translate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(n==null?{id:LOG.id}:{id:LOG.id,n})});
+    const j=await r.json();if(!r.ok){$("logErr").textContent=j.error||"Không dịch được.";return}
+    LOG.busy=true;LOG.job={running:true,done:0,total:n==null?LOG.rows.length-LOG.done:1};logStatus();
+  }catch(e){$("logErr").textContent="Không kết nối được tới app."}
+}
+$("logGo").onclick=()=>trLog();
+$("logStop").onclick=()=>{$("logInfo").textContent="Đang dừng sau đoạn này…";fetch("/api/transcript/stop",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).catch(()=>{})};
+$("logPick").onchange=()=>openLog($("logPick").value);
+$("logFind").oninput=()=>{if(LOG)findLog()};
+$("logClock").onchange=()=>{if(LOG)$("logRows").querySelectorAll(".lrow").forEach(el=>{el.firstElementChild.textContent=logTime(LOG.rows[el.dataset.i].start)})};
+$("logMode").onclick=e=>{const m=e.target.dataset.mode;if(!m)return;$("logRows").dataset.mode=m;for(const b of $("logMode").children)b.setAttribute("aria-pressed",b===e.target)};
+$("logRows").addEventListener("click",e=>{const b=e.target.closest("[data-tr]");if(b)trLog(Number(b.dataset.tr))});
+function markLog(i,scroll){
+  if(i===logNow&&!scroll)return;
+  $("logRows").querySelector(".now")?.classList.remove("now");logNow=i;
+  const el=$("logRows").querySelector(`[data-i="${i}"]`);if(!el)return;
+  el.classList.add("now");if(scroll)el.scrollIntoView({block:"center"});
+}
+sound.addEventListener("timeupdate",()=>{
+  if(!LOG||!LOG.audio||activeUrl!==LOG.audio||$("paneLog").hidden||sound.paused)return;
+  let i=-1;for(const x of LOG.rows)if(x.start<=sound.currentTime+0.2)i=x.n;else break;
+  if(i>=0&&i!==logNow)markLog(i,$("logFollow").checked);
+});
+document.addEventListener("click",async e=>{
+  const b=e.target.closest("[data-log]");if(!b)return;
+  showPane("log");await loadLogs();
+  const x=LOGS.find(x=>x.doc===b.dataset.log&&(x.subject||"")===b.dataset.subject)||LOGS.find(x=>x.doc===b.dataset.log);
+  if(x)openLog(x.id,Number(b.dataset.at));else $("logErr").textContent="Không tìm thấy bản ghi của bài này.";
+});
 async function loadTasks(){
   const p=new URLSearchParams({subject:$("tSubj").value,status:$("tStatus").value,due:$("tDue").value,completion:$("tComp").value});
   try{const j=await (await fetch("/api/assignments?"+p)).json();TASKS=j.tasks||[];REVIEWED=j.reviewed||[];

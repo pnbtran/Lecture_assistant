@@ -122,6 +122,16 @@ class Cases(unittest.TestCase):
         self.assertIn('id="check" checked', markup)
         self.assertIn('id="clSend" class="primary" hidden disabled', markup)
 
+    def test_lecture_log(self):
+        markup = app.PAGE.split("<script>", 1)[0]
+        for key in ("tabLog", "logPick", "logMode", "logClock", "logFollow", "logFind", "logGo", "logRows"):
+            self.assertIn('id="' + key + '"', markup)
+        self.assertIn('id="paneLog" hidden', markup)
+        self.assertIn('id="logStop" hidden', markup)
+        self.assertIn("[hidden]{display:none!important}", markup)   # nút .primary từng vẫn hiện dù đã ẩn
+        self.assertIn('<p lang="ru">${esc(x.text)}</p>', app.PAGE)
+        self.assertIn('<p lang="vi">${esc(x.vi)}</p>', app.PAGE)
+
     def test_citation_reader(self):
         markup = app.PAGE.split("<script>", 1)[0]
         for key in ("sourceTabs", "evidence", "toAnswer", "rewind", "replay", "forward",

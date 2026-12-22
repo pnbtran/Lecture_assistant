@@ -3,6 +3,7 @@ import http.client
 import json
 import threading
 import unittest
+import urllib.parse
 from http.server import ThreadingHTTPServer
 
 import _helpers
@@ -62,6 +63,29 @@ class TestAppApi(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(before, path.read_bytes() if path.exists() else None)
         self.assertEqual(self.req("POST","/api/feedback",{"answer_id":out["answer_id"],"labels":["correct"]})[0],404)
+
+    def test_transcript_read_and_translate(self):
+        import time
+        from unittest.mock import patch
+        q = "/api/transcript?id=" + urllib.parse.quote("стромех/механика-пр3/механика-пр3")
+        st, all_ = self.req("GET", "/api/transcripts")
+        self.assertEqual((st, len(all_)), (200, 2))
+        st, d = self.req("GET", q)
+        self.assertEqual((st, d["done"], len(d["rows"])), (200, 0, 2))
+        self.assertNotIn(str(self.data), json.dumps(d, ensure_ascii=False))        # không lộ đường dẫn máy
+        self.assertEqual(self.req("GET", "/api/transcript?id=../../x")[0], 404)
+        url = "/api/transcript/translate"
+        for body, want in (({}, 400), ({"id": 5}, 400), ({"id": d["id"], "n": True}, 400), ({"id": d["id"], "n": "1"}, 400),
+                           ({"id": d["id"], "n": 99}, 404), ({"id": d["id"], "n": -1}, 404), ({"id": "../x"}, 404)):
+            self.assertEqual(self.req("POST", url, body)[0], want, body)
+        self.assertEqual(self.req("POST", url, {"id": d["id"]}, origin="http://evil.test")[0], 403)
+        with patch.object(app.rag, "ollama_generate", return_value="Bản dịch thử đủ dài cho một đoạn lời giảng về biểu đồ lực cắt."):
+            self.assertEqual(self.req("POST", url, {"id": d["id"]})[0], 200)
+            end = time.monotonic() + 10
+            while app.JOB["running"] and time.monotonic() < end:
+                time.sleep(0.02)
+        st, d = self.req("GET", q)
+        self.assertEqual((d["done"], d["job"]["ok"], d["job"]["failed"]), (2, True, 0))
 
     def test_ask_then_feedback(self):
         st, out = self.req("POST", "/api/ask", {"question": "Собственная частота балки?", "subject": "динамика",
