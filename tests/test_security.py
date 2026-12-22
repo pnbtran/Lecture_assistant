@@ -311,6 +311,19 @@ class Cases(unittest.TestCase):
         self.assertTrue(security_check.allowed_staged("app/offline.py"))
         self.assertTrue(security_check.allowed_staged("tests/test_security.py"))
 
+    def test_outgoing(self):
+        self.assertTrue(security_check.allowed_staged(".github/pull_request_template.md"))
+        self.assertFalse(security_check.allowed_staged(".github/private.md"))
+        self.assertEqual(security_check.scan_outgoing("--bad"), 2)
+        with patch.object(security_check.subprocess, "run") as run:
+            run.return_value = NS(stdout=b"+normal edit")
+            self.assertEqual(security_check.scan_outgoing("a" * 40), 0)
+            for data in (b"+sk-" + b"x" * 20, b"+API_KEY=" + b"x" * 16, b"Binary files differ"):
+                run.return_value = NS(stdout=data)
+                self.assertEqual(security_check.scan_outgoing("a" * 40), 1)
+            run.side_effect = OSError()
+            self.assertEqual(security_check.scan_outgoing("a" * 40), 2)
+
     def test_staging_records(self):
         with patch.object(security_check.subprocess, "run", return_value=NS(stdout=b"app/app.py\0tests/test_security.py\0data/a.txt\0")), patch.object(security_check, "add") as record:
             security_check.check_staged()
