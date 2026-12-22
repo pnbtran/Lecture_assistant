@@ -29,7 +29,7 @@ Chọn **Tạo bộ ôn thi** để tạo thẻ HTML và tệp TSV. Kiểm tra t
 ## Dữ liệu và quyền riêng tư
 
 - Phiên âm và hỏi đáp mặc định chạy cục bộ. Kiểm tra Ollama đang dùng mô hình nội bộ trước khi xử lý nội dung riêng.
-- **Tóm tắt bằng Claude** là tùy chọn có thể tính phí. Chỉ chọn bài bạn được phép chia sẻ. Đọc và che thông tin riêng trong bản xem trước. Mỗi lần gửi văn bản cần xác nhận riêng trong 120 giây. Hủy nếu chưa chắc chắn.
+- Giao diện web không có chức năng gửi dữ liệu ra ngoài. Tóm tắt và bản dịch do Ollama tạo trên máy, có thể sai: hãy đối chiếu lời giảng gốc.
 - Sao lưu `data/` và `index/` trước khi nâng cấp. Chỉ mục hiện dùng `index/lecture-v2/`. Nếu chỉ có chỉ mục cũ, giữ bản sao và dựng lại chỉ mục mới. Không tự chuyển lịch sử.
 - Không đưa ghi âm, bản chép, lịch sử, khóa hoặc bản sao lưu vào Git. Giữ dữ liệu luận văn ngoài dự án này.
 

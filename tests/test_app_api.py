@@ -87,6 +87,10 @@ class TestAppApi(unittest.TestCase):
         st, d = self.req("GET", q)
         self.assertEqual((d["done"], d["job"]["ok"], d["job"]["failed"]), (2, True, 0))
 
+    def test_claude_api_removed(self):
+        for action in ("files", "prepare", "confirm", "cancel"):
+            self.assertEqual(self.req("POST", "/api/claude/" + action, {})[0], 404)
+
     def test_ask_then_feedback(self):
         st, out = self.req("POST", "/api/ask", {"question": "Собственная частота балки?", "subject": "динамика",
                                                "save": True, "no_check": True})

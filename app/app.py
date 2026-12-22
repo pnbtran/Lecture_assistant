@@ -28,7 +28,6 @@ for _st in (sys.stdout, sys.stderr):
         pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import claude_web
 import boards  # noqa: E402
 import lecture_tool as lt  # noqa: E402
 import feedback
@@ -346,7 +345,6 @@ def job_task(name: str, subject: str | None, check: bool):
 # HTTP
 # --------------------------------------------------------------------------- #
 
-CLAUDE_WEB = claude_web.WebReview()
 SESSION_SECONDS = 1800
 SESSION = secrets.token_urlsafe(32)
 BOOT = secrets.token_urlsafe(32)
@@ -546,11 +544,6 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json({"error": "JSON không hợp lệ"}, 400)
         if not isinstance(body, dict) or body.get("thesis"):
             return self._json({"error": "Yêu cầu bị từ chối"}, 403)
-        if u.path.startswith("/api/claude/"):
-            result, status = CLAUDE_WEB.handle(
-                u.path[len("/api/claude/"):], body, session=SESSION, expires=EXPIRES,
-                data=DATA, extensions=AUDIO_EXT | {".mkv", ".mov"}, model_lock=LLM_LOCK)
-            return self._json(result, status)
         if u.path.startswith("/api/assignments/"):
             return self._assign_post(u.path[len("/api/assignments/"):], body)
         if u.path == "/api/transcript/translate":
@@ -851,25 +844,6 @@ button.primary:hover{opacity:.9}button:disabled{opacity:.5;cursor:default}
 details.all summary{cursor:pointer;color:var(--accent);font-size:13px;margin-top:8px}
 .s-unverified{background:var(--warn-bg);border-bottom:2px dotted var(--warn)}
 
-#clDialog{width:min(740px,95vw);max-height:92dvh;overflow:auto;background:var(--card);color:var(--text);padding:clamp(15px,3vw,26px);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 60px #0003}
-#clDialog::backdrop{background:#14203277}
-#clDialog [hidden]{display:none!important}
-#clDialog h2{font-size:20px;margin:0}
-#clDialog p{margin:10px 0}
-#clDialog .row{margin-top:12px}
-#clDialog .field{display:block;font-weight:600;margin:14px 0}
-#clDialog .field>*{display:block;width:100%;margin-top:5px;font-weight:400}
-#clDialog pre{background:var(--bg);white-space:pre-wrap;overflow-wrap:anywhere;max-height:32dvh;overflow:auto;padding:14px;border:1px solid var(--line);border-radius:10px;font:14px/1.6 ui-monospace,monospace}
-#clDialog #clResult{font:inherit;max-height:50dvh}
-#clDialog .warning{padding:10px 12px;background:var(--warn-bg);color:var(--warn);border-radius:8px;font-size:14px}
-#clDialog input[type=text]{min-width:0;max-width:100%}
-#clDialog code{font-weight:bold;letter-spacing:.12em;user-select:all}
-#clState{margin-left:auto;font-size:13px;color:var(--accent);font-weight:600}
-#clStatus,#clRun,#clInfo{overflow-wrap:anywhere}
-#clStatus{color:var(--muted)}
-#clStatus.bad{color:var(--bad)}
-#clDialog .footer{padding-top:12px;border-top:1px solid var(--line);justify-content:space-between}
-#clOpen{color:var(--accent);border-color:var(--accent)}
 .tabs{display:flex;gap:6px;margin:4px 0 14px}.tabs button.on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
 .task{border-top:1px solid var(--line);padding:10px 0}.task:first-child{border-top:0}.task h3{font-size:15px;margin:0 0 4px}
 .task .meta{font-size:13px;color:var(--muted)}.task .ru{font-size:14px;margin-top:6px;padding:6px 10px;background:var(--bg);border-radius:8px}
@@ -926,14 +900,14 @@ details[open]>summary:after{transform:rotate(225deg)}
 input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0;flex:none}
 .opts label{gap:8px;font-size:14px}
 .remember{margin:0 22px 16px}.err:empty{display:none}#err:not(:empty){padding:0 22px 16px}
-.tools{margin-bottom:22px}.tools button,.tools #clOpen{background:var(--card);color:var(--text);border:1px solid var(--line);font-size:14px;flex-wrap:wrap}
+.tools{margin-bottom:22px}.tools button{background:var(--card);color:var(--text);border:1px solid var(--line);font-size:14px;flex-wrap:wrap}
 .tools small{color:var(--muted);font-size:12px}
 aside h2{font-size:17px;font-weight:650;margin-bottom:12px}
 aside .ico,.tools .ico{color:var(--accent)}
 aside .muted,.hist div,.doclist{font-size:14px;overflow-wrap:anywhere}
 .actions{display:grid;gap:6px;margin-top:16px}
 .actions button{padding:10px 12px;text-align:left;width:100%;font-size:14px}
-.actions button:hover,.tools button:hover,.tools #clOpen:hover{background:var(--accent-bg)}
+.actions button:hover,.tools button:hover{background:var(--accent-bg)}
 .actions label{font-size:14px;margin:10px 0 16px}
 .guide{border-top:1px solid var(--line)}.guide summary{padding-bottom:0}.guide[open] summary{padding-bottom:10px}
 .guide code{overflow-wrap:anywhere}
@@ -1140,8 +1114,7 @@ body.logsum .onlytext{display:none!important}
       <div class="opts remember"><label><input type="checkbox" id="save"> Lưu câu hỏi và trả lời trên máy</label></div>
       <div class="err" role="alert" id="err"></div>
     </div>
-    <div class="tools"><button id="btnTask"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M5 2h10l4 4v15H5zM14 2v6h5M8 12h8M8 16h5"/></svg>Phân tích đề</button>
-    <button id="clOpen" aria-haspopup="dialog"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M6 19a5 5 0 0 1-1-10 7 7 0 0 1 13 1 4.5 4.5 0 0 1 0 9z"/></svg>Tóm tắt bằng Claude <small>Cần xác nhận</small></button></div>
+    <div class="tools"><button id="btnTask"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M5 2h10l4 4v15H5zM14 2v6h5M8 12h8M8 16h5"/></svg>Phân tích đề</button></div>
   </div>
   <div id="result" tabindex="-1"></div>
   </section>
@@ -1169,29 +1142,6 @@ body.logsum .onlytext{display:none!important}
   <div class="card"><h2><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2"/></svg>Câu hỏi gần đây</h2><div class="hist" id="hist"><span class="muted">Câu hỏi bạn chọn lưu sẽ xuất hiện ở đây.</span></div></div>
 </aside>
 </div>
-<dialog id="clDialog" aria-labelledby="clTitle">
-  <div class="row" style="margin-top:0"><h2 id="clTitle">Tóm tắt bằng Claude</h2><span id="clState">OFFLINE</span></div>
-  <p id="clStatus" role="status"></p>
-  <section id="clSetup" hidden>
-    <label class="field">Bài giảng trên máy<select id="clFile"></select></label>
-    <label class="field">ID model Claude<input type="text" id="clModel" autocomplete="off" spellcheck="false" placeholder="Nhập ID model, không nhập khóa API" maxlength="101"></label>
-    <label class="field">Ngôn ngữ tóm tắt<select id="clLang"><option value="vi">Tiếng Việt</option><option value="ru">Tiếng Nga</option></select></label>
-    <p class="muted">Whisper phiên âm trên máy. Bạn duyệt riêng từng đoạn và phần tổng hợp trước khi gửi. Không gửi tệp ghi âm.</p>
-  </section>
-  <section id="clReview" hidden>
-    <div id="clInfo"></div>
-    <p class="warning">Văn bản riêng tư sẽ rời máy để Anthropic tóm tắt và có thể phát sinh phí. Kiểm tra toàn bộ JSON trước khi gửi.</p>
-    <strong>Nội dung chính xác của lần gửi này</strong>
-    <pre id="clBody" tabindex="0" aria-label="Nội dung gửi Claude" translate="no"></pre>
-    <div class="row"><input id="clPhrase" type="text" style="flex:1" autocomplete="off" spellcheck="false" aria-label="Cụm từ cần che" placeholder="Cụm từ cần che"><button id="clHide">Che và xem lại</button></div>
-    <p class="muted">Chỉ che trong lần gửi này. Bản gốc trên máy không đổi.</p>
-    <label><input id="clConsent" type="checkbox" autocomplete="off"> Tôi có quyền chia sẻ và đã đọc toàn bộ yêu cầu trên.</label>
-    <div class="row"><label for="clCode">Nhập mã <code id="clChallenge"></code></label><input id="clCode" inputmode="numeric" type="text" size="7" maxlength="6" autocomplete="off"><span id="clHint" class="muted"></span></div>
-  </section>
-  <pre id="clResult" hidden tabindex="0" translate="no"></pre>
-  <p id="clRun" class="muted"></p>
-  <div class="row footer"><button id="clClose">Đóng</button><button id="clStart" class="primary" hidden>Phiên âm và xem trước</button><button id="clSend" class="primary" hidden disabled>Gửi một lần cho Claude</button></div>
-</dialog>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1654,113 +1604,6 @@ $("tAddOpen").onclick=()=>{$("tAdd").hidden=!$("tAdd").hidden};
 $("tAddSave").onclick=async()=>{const s=$("tSubj").value;
   if(await tPost("add",{title:$("tAddTitle").value,lecture_id:$("tAddLec").value,deadline_date:$("tAddDue").value||null,description_vi:$("tAddDesc").value,subject:s==="__all__"?"":s})){$("tAdd").hidden=true;$("tAddTitle").value="";loadTasks()}};
 
-// Private summaries. Only the deliberate send click can invoke /confirm.
-(()=>{
-  const dialog=$("clDialog"), box=$("clBody"), code=$("clCode"), phrase=$("clPhrase"), agree=$("clConsent");
-  let pending=null, busy=false, timer=null, until=0, seen=false, ready=false;
-  const issue=async(action,data={})=>{
-    const res=await fetch("/api/claude/"+action,{method:"POST",cache:"no-store",redirect:"error",
-      headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
-    if(res.status===403 && !res.headers.get("Content-Type")?.includes("json"))throw Error("Phiên hết hạn. Mở lại ứng dụng.");
-    const j=await res.json();
-    if(!res.ok)throw Error(j.error||"Yêu cầu không được chấp nhận.");
-    return j;
-  };
-  function clearReview(){
-    clearInterval(timer);pending=null;seen=false;agree.checked=false;phrase.value=code.value="";
-    box.textContent=$("clChallenge").textContent=$("clInfo").textContent="";
-    $("clSend").disabled=true;
-  }
-  function screen(mode,msg){
-    for(const [id,name] of [["clSetup","setup"],["clStart","setup"],["clReview","review"],["clSend","review"],["clResult","done"]])
-      $(id).hidden=mode!==name;
-    $("clStatus").textContent=msg;$("clStatus").className=mode==="error"?"bad":"";
-    $("clState").textContent=mode==="sending"?"ĐANG GỬI":"OFFLINE";
-    $("clClose").textContent=mode==="review"?"Hủy và đóng":"Đóng";
-    $("clClose").disabled=busy;
-  }
-  function enable(){
-    if(!pending)return;
-    if(box.scrollTop+box.clientHeight>=box.scrollHeight-3 && box.clientHeight>0)seen=true;
-    $("clHint").textContent=!seen?"Cuộn đến cuối để duyệt":phrase.value?"Hãy che hoặc xóa cụm từ đã nhập":"";
-    $("clHide").disabled=!phrase.value.trim()||busy;
-    $("clSend").disabled=busy||!seen||!agree.checked||code.value!==pending.code||!!phrase.value||performance.now()>=until;
-  }
-  function cancel(){
-    if(pending)issue("cancel",{ticket:pending.ticket}).catch(()=>{});
-    clearReview();
-  }
-  function tick(){
-    if(!pending)return;
-    const left=Math.ceil((until-performance.now())/1000);
-    if(left<=0){cancel();screen("error","Hết thời gian duyệt. Không gửi thêm.");return}
-    $("clState").textContent="CHỜ DUYỆT · "+left+" giây";
-  }
-  function display(j){
-    clearReview();
-    $("clRun").textContent="Thư mục trên máy · index/claude-private/"+j.run;
-    if(j.state==="done"){
-      $("clResult").textContent=j.summary;
-      screen("done","Đã lưu bản tóm tắt trong summary.txt.");return;
-    }
-    pending=j;until=performance.now()+j.ttl*1000;
-    screen("review",j.stage+" · Chưa gửi yêu cầu này");
-    $("clInfo").textContent="PRIVATE / CONFIDENTIAL · "+j.model+" · HTTPS POST https://api.anthropic.com/v1/messages";
-    $("clChallenge").textContent=j.code;
-    box.textContent=j.preview;box.scrollTop=0;dialog.scrollTop=0;
-    tick();timer=setInterval(tick,250);enable();
-  }
-  async function act(mode,msg,fn){
-    if(busy)return;
-    busy=true;clearInterval(timer);screen(mode,msg);
-    try{const j=await fn();busy=false;if(j)display(j)}
-    catch(e){busy=false;cancel();screen("error",e.message+" Không tự gửi lại.")}
-    finally{$("clClose").disabled=false}
-  }
-  function validModel(){
-    $("clStart").disabled=!ready||!$("clFile").value||!/^claude-[a-z0-9.-]{1,100}$/.test($("clModel").value.trim());
-  }
-  $("clOpen").onclick=()=>{
-    if(busy)return;
-    dialog.showModal();ready=false;$("clFile").replaceChildren();$("clModel").value="";$("clLang").value=$("lang").value;
-    act("loading","Đang đọc danh sách trên máy…",async()=>{
-      const j=await issue("files");
-      $("clFile").add(new Option("Chọn một bài trong data/lectures",""));
-      for(const f of j.files)$("clFile").add(new Option(f.name,f.id));
-      ready=j.configured&&!!j.files.length;
-      screen("setup",!j.configured?"Thiếu ANTHROPIC_API_KEY trên máy chủ. Thiết lập khóa rồi mở lại ứng dụng.":
-        !j.files.length?"Chưa có bản ghi phù hợp trong data/lectures.":"Chọn một bài giảng riêng tư để xem trước tại máy.");
-      validModel();
-    });
-  };
-  $("clFile").onchange=$("clModel").oninput=validModel;
-  $("clStart").onclick=()=>act("loading","Đang phiên âm trên máy. Chưa gửi dữ liệu ra ngoài…",()=>
-    issue("prepare",{file:$("clFile").value,model:$("clModel").value.trim(),lang:$("clLang").value}));
-  box.onscroll=code.oninput=agree.onchange=phrase.oninput=enable;
-  $("clHide").onclick=()=>{
-    if(!pending||busy||!phrase.value.trim())return;
-    const data={ticket:pending.ticket,phrase:phrase.value};
-    act("loading","Đang che trên máy…",()=>issue("redact",data));
-  };
-  $("clSend").onclick=()=>{
-    enable();if(!pending||busy||$("clSend").disabled)return;
-    const item=pending,body=box.textContent,answer=code.value;
-    if(body!==item.preview){cancel();screen("error","Nội dung đã thay đổi. Đã hủy.");return}
-    act("sending","Đang gửi đúng một yêu cầu đã duyệt…",async()=>{
-      const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(body));
-      const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
-      if(performance.now()>=until||item!==pending||!dialog.open)throw Error("Lượt duyệt không còn hiệu lực.");
-      clearReview();
-      return issue("confirm",{ticket:item.ticket,code:answer,consent:true,digest});
-    });
-  };
-  function close(){
-    if(busy)return;
-    cancel();$("clFile").replaceChildren();$("clResult").textContent=$("clRun").textContent="";dialog.close();
-  }
-  $("clClose").onclick=close;dialog.oncancel=e=>{e.preventDefault();close()};
-  window.addEventListener("pagehide",()=>{if(dialog.open){cancel();$("clResult").textContent="";dialog.close()}});
-})();
 </script></body></html>
 """
 

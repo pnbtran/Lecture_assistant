@@ -115,12 +115,19 @@ class Cases(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         for key in ("q", "ask", "subj", "lang", "refine", "doc", "dfrom", "dto", "kind",
                     "save", "check", "strict", "second", "tabAsk", "tabTasks", "btnIndex",
-                    "firstIndex", "btnProc", "btnExam", "clOpen", "clSend"):
+                    "firstIndex", "btnProc", "btnExam"):
             self.assertIn(key, ids)
         self.assertIn('id="welcome" hidden', markup)
         self.assertIn('id="save">', markup)
         self.assertIn('id="check" checked', markup)
-        self.assertIn('id="clSend" class="primary" hidden disabled', markup)
+
+    def test_no_cloud_in_web(self):
+        """Claude đã gỡ khỏi giao diện web: không nút, không API, không địa chỉ ngoài."""
+        self.assertNotIn("claude", app.PAGE.lower())
+        self.assertNotIn("anthropic", app.PAGE.lower())
+        self.assertNotIn("https://", app.PAGE)
+        self.assertFalse(hasattr(app, "claude_web"))
+        self.assertFalse((ROOT/"app"/"claude_web.py").exists())
 
     def test_lecture_log(self):
         markup = app.PAGE.split("<script>", 1)[0]
