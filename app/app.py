@@ -66,7 +66,8 @@ PENDING: dict[str, dict] = {}        # câu trả lời đang chờ kiểm tra c
 def audio_for(doc: str) -> Path | None:
     """doc = tên bài (stem) -> file audio trong data\\lectures (đọc meta.json nếu có)."""
     lo = DATA / "lecture_out"
-    meta = next(iter(lo.rglob(f"{doc}.meta.json")), None) if lo.is_dir() else None
+    want = os.path.normcase(f"{doc}.meta.json")    # so khớp tên chính xác, không dùng doc làm mẫu glob (ký tự lạ/NUL)
+    meta = next((p for p in lo.rglob("*.meta.json") if os.path.normcase(p.name) == want), None) if lo.is_dir() else None
     name = None
     if meta:
         try:
@@ -595,11 +596,14 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json({"error": f"Đang bận: {JOB['name']}. Đợi xong rồi hỏi lại."}, 409)
         if not rag.load_index_cached(INDEX):
             return self._json({"error": "Chưa có chỉ mục. Bấm “Cập nhật chỉ mục” trước."}, 409)
+        doc = body.get("doc")
+        if doc is not None and not (isinstance(doc, str) and len(doc) <= 500):
+            return self._json({"error": "Bộ lọc bài giảng không hợp lệ."}, 400)
         only = body.get("only")
         kinds = {str(x) for x in only} if isinstance(only, list) and only else None
         try:
             k = min(max(int(body.get("k") or 8), 1), 20)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):     # k = inf/NaN không làm rơi kết nối
             k = 8
         subj = body.get("subject")
         subj = None if subj in (None, "__all__") else ("" if subj == "(chung)" else str(subj))
@@ -615,7 +619,7 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
         try:
             with LLM_LOCK:          # trả lời trước; kiểm tra chéo chạy ở yêu cầu thứ hai (/api/check)
                 res = rag.answer(INDEX, q, k=k, lang="ru" if body.get("lang") == "ru" else "vi",
-                                 kinds=kinds, doc_filter=(body.get("doc") or None), check=False,
+                                 kinds=kinds, doc_filter=(doc or None), check=False,
                                  second=bool(body.get("second")), subject=subj, thesis=False,
                                  date_from=dfrom, date_to=dto)
         except SystemExit as e:
@@ -707,6 +711,8 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
                 lid = str(body.get("lecture_id") or "")[:200]
                 ts = body.get("ts_start")
                 ts = float(ts) if isinstance(ts, (int, float)) and 0 <= ts < 86400 else None
+                if body.get("deadline_date") is not None and not isinstance(body.get("deadline_date"), str):
+                    return self._json({"error": "Hạn không hợp lệ."}, 400)
                 tid = assignments.add_manual(DATA, str(body.get("subject") or "")[:100], lid,
                                              str(body.get("title") or ""), str(body.get("description_vi") or ""),
                                              str(body.get("quote_ru") or ""), ts, body.get("deadline_date") or None)

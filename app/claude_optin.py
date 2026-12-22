@@ -28,7 +28,9 @@ def valid_key(key):
 
 def same_secret(a, b):
     """So hai chuỗi bí mật thời gian hằng. Sai kiểu hoặc rỗng -> False; không ném lỗi với ký tự ngoài ASCII
-    hay surrogate lẻ (hmac.compare_digest với str chỉ nhận ASCII, nên so trên bytes)."""
+    hay surrogate lẻ (hmac.compare_digest với str chỉ nhận ASCII, nên so trên bytes).
+    Lưu ý: encode() tạo bản bytes TẠM của khóa trong RAM trong lúc so; không lưu lại, không ghi ra đâu, được
+    giải phóng khi hàm trả về (bộ gom rác quyết định), nhưng KHÔNG bị xoá trắng (Python không hỗ trợ việc này)."""
     if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
         return False
     return hmac.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))

@@ -3,6 +3,29 @@
 Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
 Tài liệu đánh giá kiến trúc & lộ trình: `docs\AUDIT_REPORT.md`, `docs\ARCHITECTURE.md`, `docs\ROADMAP.md`, `docs\EVALUATION_PLAN.md`.
 
+## v2.15.3-dev — 22/12/2026 — Tương thích Windows: đóng kết nối SQLite tường minh; dữ liệu sai không gây HTTP 500
+- **Nguyên nhân lỗi Windows** (`PermissionError [WinError 32]` trên `data/assignments/backups/assignments-*.db`,
+  3 lỗi trong 199 ca trên Windows): `with sqlite3.connect(...) as con` chỉ quản lý giao dịch, KHÔNG đóng kết nối.
+  `assignments.backup()` để hở 3 kết nối (nguồn, đích, kiểm `integrity_check`), kiểm thử để hở thêm 1; Windows khoá
+  tệp đang mở nên không đổi tên/xoá/dọn thư mục tạm được. Trên Linux biểu hiện là `ResourceWarning: unclosed database`
+  (37 cảnh báo khi chạy cả bộ với Python 3.13 → nay 0).
+- **`app/assignments.py`**: `backup()` đóng tường minh cả hai kết nối bằng `contextlib.closing`, kể cả khi sao lưu
+  hoặc `integrity_check` lỗi; `integrity_check` chạy trên chính kết nối đích (bỏ kết nối thứ ba). `connect()` đóng
+  kết nối nếu khởi tạo lỗi (CSDL hỏng, phiên bản lược đồ mới hơn). Không đổi lược đồ, cơ chế xác nhận, luật hạn,
+  chính sách giữ 10 bản sao lưu.
+- **Dữ liệu sai → 400, không còn 500 / rơi kết nối** (tìm bằng thử dữ liệu lạ trên mọi API): `/api/ask` với `doc`
+  không phải chuỗi (500) hoặc `k` = Infinity (`OverflowError`, máy chủ đóng kết nối không trả lời);
+  `/api/assignments/update` với `deadline_date`/`obligation`/`category` là list/dict (500); `/api/assignments/add`
+  với `deadline_date` không phải chuỗi (500); `lecture_id` lạ (NUL, quá dài) đã lưu làm `GET /api/assignments` rơi kết
+  nối vì `audio_for()` dùng tên bài làm mẫu glob — nay so khớp tên chính xác (`os.path.normcase`, giữ không phân
+  biệt hoa/thường trên Windows như trước).
+- Tài liệu: ghi rõ giới hạn bộ nhớ của khóa API (`same_secret` tạo bytes tạm; `forget` chỉ bỏ tham chiếu; không có
+  xoá trắng bộ nhớ an toàn) trong docstring và `docs/security/V2_15_REVIEW.md`.
+- Kiểm thử: `tests/test_assignments.py` thêm `TestSqliteResources` (7 ca: tệp sao lưu mở lại/đổi tên/xoá được ngay,
+  CSDL nguồn không đổi, đóng kết nối khi sao lưu lỗi / `integrity_check` lỗi / khởi tạo lỗi, giữ ≤10 bản, không còn kết
+  nối mở sau mọi thao tác); `tests/test_app_api.py` thêm 2 ca (dữ liệu sai kiểu → 4xx; `audio_for` không coi tên bài là
+  mẫu glob); `tests/test_codeql_remediation.py` thêm 1 ca (khóa không nằm trong tệp nào sau lượt gửi và sau phản hồi 502).
+
 ## v2.15.2-dev — 22/12/2026 — Bản vá bảo mật (tiếp): so khóa API trong luồng dòng lệnh, rà soát KeyBinding
 - **`app/claude_optin.py`**: thêm `valid_key()` (khóa phải là ASCII in được, 1–512 ký tự, không khoảng trắng/CR/LF —
   chặn khóa rỗng, sai kiểu, có ký tự ngoài ASCII hoặc chèn header) và `same_secret()` (so thời gian hằng trên bytes,

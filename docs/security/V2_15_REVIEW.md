@@ -27,6 +27,16 @@ route `/api/assignments*` trong `app/app.py`, bước quét trong `job_lectures`
 | Sửa trường trái phép qua API | `EDITABLE` + kiểm kiểu; `user_status` không sửa trực tiếp được | `test_user_actions_and_eval`, `test_v215_assignments_flow` |
 | Truy cập không có phiên / khác Origin | Chốt sẵn có của app | `test_v215_assignments_require_session` |
 | ICS chứa nội dung riêng tư | Chỉ tạo khi bạn bấm tải; mặc định chỉ mục đã xác nhận | `test_scan_conflicts_locking_export` |
+| Tệp CSDL/sao lưu bị khoá trên Windows (v2.15.3) | Mọi kết nối SQLite đóng tường minh (`contextlib.closing` / `try…finally`), kể cả khi lỗi | `TestSqliteResources` |
+| Dữ liệu sai kiểu gây 500 / rơi kết nối (v2.15.3) | Kiểm kiểu trước khi xử lý → 400; `audio_for` so tên chính xác, không dùng làm mẫu glob | `test_v215_invalid_input_never_500`, `test_audio_for_matches_exact_name` |
+
+## Khóa API trong bộ nhớ — phạm vi đảm bảo (v2.15.3)
+| Khía cạnh | Thực tế |
+|---|---|
+| Bản sao lưu bền (đĩa, nhật ký, phản hồi HTTP, tệp tạm) | **Không có** — kiểm bằng `test_rem_key_not_in_any_file`, `test_full`, `test_rem_key_not_leaked_on_transport_error` |
+| Bản tạm trong RAM khi so khớp | **Có**: `same_secret()` gọi `encode()` → 2 đối tượng bytes tạm, tồn tại tới khi hàm trả về và bộ gom rác thu hồi |
+| Giải phóng tham chiếu | `KeyBinding.forget()` đặt `_key = None` sau một lần so / khi huỷ / hết hạn / lỗi. Chuỗi khóa gốc vẫn ở `os.environ` |
+| Xoá trắng bộ nhớ an toàn (zeroization) | **Không làm** — chuỗi/bytes Python bất biến, không xoá trắng được bằng thư viện chuẩn |
 
 ## Chưa kiểm được
 - Chạy trên ghi âm thật trên Windows (Python 3.12, pymorphy3, glossary thật). Môi trường kiểm thử không có pymorphy3.

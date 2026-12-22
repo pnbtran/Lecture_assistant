@@ -289,6 +289,32 @@ if _BASE is not None:
             self.asr.assert_not_called()
             self.https.assert_not_called()
 
+        def test_rem_key_not_in_any_file(self):
+            """v2.15.3: sau một lượt gửi đủ + một phản hồi chứa khóa (502), khóa không nằm trong tệp nào
+            (nhật ký, kết quả, tệp tạm của dự án lẫn thư mục tạm hệ thống)."""
+            import tempfile as _tf
+            tmp = Path(_tf.gettempdir())
+            before = {p for p in tmp.rglob("*") if p.is_file()} if tmp.is_dir() else set()
+            r = self.prepare()
+            while r.get("state") == "review":
+                status, r = self.post("confirm", self.approval(r))
+                self.assertEqual(status, 200, r)
+            self.response.read.side_effect = [json.dumps({"content": [{"type": "text", "text": "echo " + FAKE_KEY}]}).encode()]
+            status, out = self.post("confirm", self.approval(self.prep()))
+            self.assertEqual(status, 502, out)
+            self.assertNotIn(FAKE_KEY, json.dumps(out))
+            needle = FAKE_KEY.encode()
+            files = [p for p in self.root.rglob("*") if p.is_file()]
+            files += [p for p in (tmp.rglob("*") if tmp.is_dir() else []) if p.is_file() and p not in before]
+            self.assertTrue(any(p.name == "summary.txt" for p in files))
+            for p in files:
+                try:
+                    blob = p.read_bytes()
+                except OSError:
+                    continue
+                self.assertNotIn(needle, blob, p.name)
+                self.assertNotIn(FAKE_KEY.encode("utf-16-le"), blob, p.name)
+
         def test_rem_concurrent_confirms(self):
             import threading
             self.parts.pop()

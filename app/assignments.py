@@ -20,6 +20,7 @@ Nguyên tắc (không thương lượng):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import re
@@ -538,16 +539,19 @@ def connect(data: Path) -> sqlite3.Connection:
     p = db_path(data)
     p.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(p), timeout=30)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA foreign_keys=ON")
-    con.executescript(SCHEMA)
-    cur = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    if cur is None:
-        con.execute("INSERT INTO meta VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
-        con.commit()
-    elif int(cur[0]) > SCHEMA_VERSION:
+    try:                                  # lỗi khi khởi tạo -> đóng kết nối trước khi ném lỗi (không để khoá tệp)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys=ON")
+        con.executescript(SCHEMA)
+        cur = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if cur is None:
+            con.execute("INSERT INTO meta VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
+            con.commit()
+        elif int(cur[0]) > SCHEMA_VERSION:
+            raise RuntimeError("assignments.db do phiên bản mới hơn tạo — không ghi để tránh hỏng dữ liệu")
+    except BaseException:
         con.close()
-        raise RuntimeError("assignments.db do phiên bản mới hơn tạo — không ghi để tránh hỏng dữ liệu")
+        raise
     return con
 
 
@@ -559,9 +563,13 @@ def backup(data: Path, keep: int = 10) -> Path | None:
     bdir = src.parent / "backups"
     bdir.mkdir(exist_ok=True)
     dst = bdir / f"assignments-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.db"
-    with sqlite3.connect(str(src)) as a, sqlite3.connect(str(dst)) as b:
-        a.backup(b)
-    if sqlite3.connect(str(dst)).execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+    # `with sqlite3.connect(...)` chỉ quản lý giao dịch, KHÔNG đóng kết nối -> trên Windows tệp bị khoá (WinError 32).
+    # Đóng tường minh cả hai kết nối, kể cả khi lỗi (backup chỉ đọc nguồn).
+    with contextlib.closing(sqlite3.connect(str(src))) as source, \
+            contextlib.closing(sqlite3.connect(str(dst))) as target:
+        source.backup(target)
+        ok = target.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    if not ok:                            # mọi kết nối đã đóng ở đây
         raise RuntimeError("bản sao lưu assignments.db không toàn vẹn — dừng, không ghi")
     olds = sorted(bdir.glob("assignments-*.db"))
     for p in olds[:-keep]:
@@ -808,6 +816,9 @@ def update(data: Path, task_id: str, action: str, fields: dict | None = None) ->
             f = {k: v for k, v in (fields or {}).items() if k in EDITABLE}
             if not f:
                 raise ValueError("Không có trường nào để sửa")
+            for k in ("deadline_date", "obligation", "category"):      # sai kiểu -> 400, không phải 500
+                if k in f and f[k] is not None and not isinstance(f[k], str):
+                    raise ValueError("Giá trị không hợp lệ")
             if "deadline_date" in f and f["deadline_date"]:
                 f["deadline_date"] = date.fromisoformat(str(f["deadline_date"])[:10]).isoformat()
                 f["deadline_precision"], f["deadline_basis"] = "day", "bạn nhập"
@@ -835,6 +846,8 @@ def add_manual(data: Path, subject: str, lecture_id: str, title: str, descriptio
     """Nhiệm vụ BỊ SÓT (bạn tự thêm) — dùng để tính Recall."""
     if not title.strip():
         raise ValueError("Cần tiêu đề")
+    if deadline_date is not None and not isinstance(deadline_date, str):
+        raise ValueError("Hạn không hợp lệ")
     dd = date.fromisoformat(deadline_date[:10]).isoformat() if deadline_date else None
     backup(data)
     con = connect(data)

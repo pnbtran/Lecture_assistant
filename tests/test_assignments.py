@@ -1,8 +1,12 @@
 """v2.15 — nhiệm vụ học tập. Câu tiếng Nga dưới đây là câu TỔNG HỢP viết cho kiểm thử (không từ ghi âm thật).
 Số P/R/F1 ở đây đo hành vi trên bộ câu tổng hợp này, KHÔNG phải hiệu năng trên bài giảng thật."""
+import contextlib
+import hashlib
 import json
+import os
 import sqlite3
 import unittest
+from unittest.mock import patch
 from datetime import date
 
 import _helpers
@@ -236,7 +240,8 @@ class TestStore(unittest.TestCase):
             # sao lưu trước khi ghi + toàn vẹn
             bk = list((data / "assignments" / "backups").glob("*.db"))
             self.assertTrue(bk)
-            self.assertEqual(sqlite3.connect(str(bk[-1])).execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            with contextlib.closing(sqlite3.connect(str(bk[-1]))) as chk:      # đóng tường minh (Windows khoá tệp)
+                self.assertEqual(chk.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
     def test_user_actions_and_eval(self):
         with _helpers.TempDir() as tmp:
@@ -285,6 +290,138 @@ class TestStore(unittest.TestCase):
         src = inspect.getsource(A.resolve_deadline) + inspect.getsource(A.detect) + inspect.getsource(A.scan)
         self.assertNotIn("today()", src)
         self.assertNotIn("datetime.now", src)
+
+
+class _Tracked(sqlite3.Connection):
+    """Kết nối thật, ghi lại để kiểm tra đã đóng; có thể giả lỗi backup / integrity_check."""
+    fail_backup = False
+    fake_integrity = None
+
+    def backup(self, *a, **k):
+        if _Tracked.fail_backup:
+            raise sqlite3.OperationalError("giả lập lỗi backup")
+        return super().backup(*a, **k)
+
+    def execute(self, sql, *a, **k):
+        if _Tracked.fake_integrity is not None and sql.strip().upper() == "PRAGMA INTEGRITY_CHECK":
+            class _Cur:
+                def fetchone(_self):
+                    return (_Tracked.fake_integrity,)
+            return _Cur()
+        return super().execute(sql, *a, **k)
+
+
+def is_closed(con) -> bool:
+    try:
+        con.execute("SELECT 1")
+    except sqlite3.ProgrammingError:
+        return True
+    return False
+
+
+class TestSqliteResources(unittest.TestCase):
+    """v2.15.3: mọi kết nối SQLite phải đóng TƯỜNG MINH (Windows khoá tệp còn mở: WinError 32)."""
+
+    def setUp(self):
+        self.tmp = self.enterContext(_helpers.TempDir())
+        self.data = self.tmp / "Тест dữ liệu"            # đường dẫn có chữ Nga, tiếng Việt và khoảng trắng
+        A.connect(self.data).close()
+        self.opened = []
+        real = sqlite3.connect
+
+        def tracking(*a, **k):
+            k.setdefault("factory", _Tracked)
+            con = real(*a, **k)
+            self.opened.append(con)
+            return con
+        self.enterContext(patch.object(A.sqlite3, "connect", tracking))
+        _Tracked.fail_backup, _Tracked.fake_integrity = False, None
+        self.addCleanup(setattr, _Tracked, "fail_backup", False)
+        self.addCleanup(setattr, _Tracked, "fake_integrity", None)
+
+    def backups(self):
+        return sorted((self.data / "assignments" / "backups").glob("assignments-*.db"))
+
+    def assert_all_closed(self):
+        self.assertTrue(self.opened)
+        self.assertEqual([c for c in self.opened if not is_closed(c)], [])
+
+    def test_backup_closes_and_file_is_free(self):
+        dst = A.backup(self.data)
+        self.assert_all_closed()
+        with contextlib.closing(sqlite3.connect(str(dst))) as chk:           # mở lại được, toàn vẹn
+            self.assertEqual(chk.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertIsNotNone(chk.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone())
+        moved = dst.with_name("renamed.db")                                  # đổi tên + xoá NGAY (Windows: WinError 32 nếu còn mở)
+        os.replace(dst, moved)
+        moved.unlink()
+        self.assertFalse(moved.exists())
+
+    def test_source_not_modified(self):
+        src = A.db_path(self.data)
+        before = (hashlib.sha256(src.read_bytes()).hexdigest(), src.stat().st_mtime_ns)
+        A.backup(self.data)
+        self.assertEqual((hashlib.sha256(src.read_bytes()).hexdigest(), src.stat().st_mtime_ns), before)
+        self.assertEqual(sorted(p.name for p in src.parent.iterdir() if p.is_file()), ["assignments.db"])
+
+    def test_closed_when_backup_fails(self):
+        _Tracked.fail_backup = True
+        with self.assertRaises(sqlite3.OperationalError):
+            A.backup(self.data)
+        self.assert_all_closed()
+        for p in self.backups():                                             # bản dở dang xoá được ngay
+            p.unlink()
+
+    def test_closed_when_integrity_check_fails(self):
+        A.backup(self.data)
+        n = len(self.backups())
+        self.opened.clear()
+        _Tracked.fake_integrity = "*** in database main ***"
+        with self.assertRaises(RuntimeError):
+            A.backup(self.data)
+        self.assert_all_closed()
+        self.assertEqual(len(self.backups()), n + 1)                         # không xoay vòng khi bản sao hỏng
+        for p in self.backups():
+            p.unlink()
+
+    def test_rotation_keeps_ten(self):
+        for _ in range(13):
+            A.backup(self.data)
+        self.assertEqual(len(self.backups()), 10)
+        self.assert_all_closed()
+
+    def test_connect_closes_on_init_failure(self):
+        con = A.connect(self.data)
+        con.execute("UPDATE meta SET value='99' WHERE key='schema_version'")
+        con.commit()
+        con.close()
+        self.opened.clear()
+        with self.assertRaises(RuntimeError):
+            A.connect(self.data)
+        self.assert_all_closed()
+        bad = self.tmp / "hong"                                              # tệp không phải SQLite
+        (bad / "assignments").mkdir(parents=True)
+        A.db_path(bad).write_bytes(b"not a database" * 100)
+        self.opened.clear()
+        with self.assertRaises(sqlite3.DatabaseError):
+            A.connect(bad)
+        self.assert_all_closed()
+        A.db_path(bad).unlink()                                              # không còn bị khoá
+
+    def test_store_operations_leave_no_open_connections(self):
+        seg_file(self.data, "стромех", "261202_мех", [{"start": 60, "end": 66, "text": "Нужно сдать РГР 2 до пятницы."}],
+                 {"recorded_at": "2026-12-02T09:00:00+00:00"})
+        A.scan(self.data, log=lambda *_: None)
+        tid = A.list_tasks(self.data)[0]["id"]
+        A.update(self.data, tid, "confirm")
+        A.history(self.data, tid)
+        A.add_manual(self.data, "стромех", "261202_мех", "Mục bị sót")
+        A.mark_reviewed(self.data, "261202_мех")
+        A.evaluate_db(self.data)
+        with self.assertRaises(KeyError):
+            A.update(self.data, "0" * 12, "confirm")
+        self.assert_all_closed()
+        os.replace(A.db_path(self.data), self.tmp / "moved.db")              # CSDL chính cũng không bị khoá
 
 
 if __name__ == "__main__":

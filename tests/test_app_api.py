@@ -170,5 +170,45 @@ class TestAppApi(unittest.TestCase):
                          origin="http://evil.example")
         self.assertEqual(st, 403)
 
+    def test_v215_invalid_input_never_500(self):
+        """v2.15.3: dữ liệu sai kiểu/giá trị lạ -> 4xx, không 500 và không rơi kết nối (dữ liệu tạm riêng)."""
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d, patch.object(app, "DATA", Path(d)):
+            for lid in ("\x00", "a" * 5000, "../../x", "[*?]"):          # lecture_id lạ được lưu, danh sách vẫn đọc được
+                st, out = self.req("POST", "/api/assignments/add", {"title": "t", "lecture_id": lid})
+                self.assertEqual(st, 200, out)
+            tid = out["id"]
+            st, out = self.req("GET", "/api/assignments")
+            self.assertEqual(st, 200, out)
+            self.assertEqual(len(out["tasks"]), 4)
+            for bad in ([], [1], {}, {"a": 1}, 5, True):
+                for f in ("deadline_date", "obligation", "category"):
+                    st, _ = self.req("POST", "/api/assignments/update", {"id": tid, "action": "edit", "fields": {f: bad}})
+                    self.assertEqual(st, 400, (f, bad))
+                st, _ = self.req("POST", "/api/assignments/add", {"title": "t", "deadline_date": bad})
+                self.assertEqual(st, 400, bad)
+        for bad in (-1, True, [1], {"a": 1}, "x" * 501):
+            self.assertEqual(self.req("POST", "/api/ask", {"question": "Собственная частота", "doc": bad,
+                                                           "no_check": True})[0], 400, bad)
+        for k in (1e309, -1e309, "inf", "nan", "x", [1]):                # json.dumps(1e309) = Infinity
+            self.assertEqual(self.req("POST", "/api/ask", {"question": "Собственная частота", "k": k,
+                                                           "no_check": True})[0], 200, k)
+
+    def test_audio_for_matches_exact_name(self):
+        """doc không được dùng như mẫu glob: "*" không khớp bài khác; NUL/tên quá dài -> None, không ngoại lệ."""
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d, patch.object(app, "DATA", Path(d)):
+            (Path(d) / "lecture_out").mkdir()
+            (Path(d) / "lectures").mkdir()
+            (Path(d) / "lecture_out" / "Лекция 1.meta.json").write_text(json.dumps({"audio": "rec 1.m4a"}), "utf-8")
+            (Path(d) / "lectures" / "rec 1.m4a").write_bytes(b"x")
+            self.assertEqual(app.audio_for("Лекция 1").name, "rec 1.m4a")
+            for doc in ("*", "Лекция ?", "[Л]екция 1", "\x00", "a" * 5000, "../lecture_out/Лекция 1"):
+                self.assertIsNone(app.audio_for(doc), doc)
+
 if __name__ == "__main__":
     unittest.main()

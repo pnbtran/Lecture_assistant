@@ -18,7 +18,9 @@ class KeyBinding:
 
     Không băm, không sao chép khóa: chỉ giữ tham chiếu tới chuỗi đã có sẵn trong os.environ của tiến trình này
     (trước đây là SHA-256 của khóa — CodeQL py/weak-sensitive-data-hashing). So khớp thời gian hằng.
-    Không in ra được (repr che), không pickle/deepcopy/JSON được, và bị xoá ngay sau một lần so khớp.
+    Không in ra được (repr che), không pickle/deepcopy/JSON được; sau một lần so khớp thì BỎ tham chiếu (`forget`).
+    Giới hạn: bỏ tham chiếu KHÔNG xoá trắng bộ nhớ (chuỗi Python bất biến, khóa vẫn còn trong os.environ);
+    `same_secret` tạo bytes tạm khi so. Không có xoá trắng bộ nhớ an toàn (secure zeroization).
     """
     __slots__ = ("_key",)
 
