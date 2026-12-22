@@ -420,13 +420,29 @@ del _BASES
 # MEDIUM — dải ký tự Unicode
 # --------------------------------------------------------------------------- #
 
-OLD_WORD = re.compile(r"[А-Яа-яЁёA-Za-zÀ-ỹ0-9]{3,}")     # bản v2.14 (để so: chỉ khác ở chữ ngoài Nga/Latin)
-
 CORPUS = [
     "Собственная частота балки определяется из условия синус равен нулю; ёмкость, йод, ЭПЮРА.",
     "Tần số riêng của dầm được xác định từ điều kiện sin bằng không; lực cắt, mô men, ĐƯỜNG ẢNH HƯỞNG.",
     "The natural frequency of the beam follows from the boundary condition; shear force diagram 2026.",
     "Bài tập 3.7: nộp trước thứ Sáu — РГР №2, задание 3.5, Lira SCAD, Mathcad, Ñandú, Ægir, façade, naïve.",
+]
+
+
+# Kết quả THỰC của tokenizer v2.14 (`_WORD.findall` trong app/retrieval.py tại commit 9d294cd) trên đúng CORPUS ở trên,
+# giữ nguyên thứ tự, chữ hoa/thường và từ lặp. Sinh một lần bằng mã v2.14 — KHÔNG từ tokenizer mới;
+# không giữ lại biểu thức cũ trong mã (CodeQL py/overly-large-range).
+GOLDEN_V214 = [
+    ["Собственная", "частота", "балки", "определяется", "условия", "синус", "равен", "нулю", "ёмкость", "йод", "ЭПЮРА"],
+    ["Tần", "riêng", "của", "dầm", "được", "xác", "định", "điều", "kiện", "sin", "bằng", "không", "lực", "cắt", "men", "ĐƯỜNG", "ẢNH", "HƯỞNG"],
+    ["The", "natural", "frequency", "the", "beam", "follows", "from", "the", "boundary", "condition", "shear", "force", "diagram", "2026"],
+    ["Bài", "tập", "nộp", "trước", "thứ", "Sáu", "РГР", "задание", "Lira", "SCAD", "Mathcad", "Ñandú", "Ægir", "façade", "naïve"],
+]
+# v2.14 `_WORD.findall(CORPUS[0] + " " + CORPUS[1])`
+GOLDEN_V214_JOINED = [
+    "Собственная", "частота", "балки", "определяется", "условия", "синус", "равен", "нулю",
+    "ёмкость", "йод", "ЭПЮРА", "Tần", "riêng", "của", "dầm", "được",
+    "xác", "định", "điều", "kiện", "sin", "bằng", "không", "lực",
+    "cắt", "men", "ĐƯỜNG", "ẢNH", "HƯỞNG",
 ]
 
 
@@ -442,9 +458,10 @@ class TestUnicodeWords(unittest.TestCase):
             self.assertIsNone(re.fullmatch(f"[{retrieval._LETTERS}]", c), c)
 
     def test_same_words_as_before_for_ru_vi_en(self):
-        for text in CORPUS:
-            old = {w.lower() for w in OLD_WORD.findall(text)}
-            self.assertEqual(retrieval._wordset(text), old, text)
+        self.assertEqual(len(GOLDEN_V214), len(CORPUS))
+        for text, old in zip(CORPUS, GOLDEN_V214):
+            self.assertEqual(retrieval._wordset(text), {w.lower() for w in old}, text)
+            self.assertEqual(retrieval._WORD.findall(unicodedata.normalize("NFC", text)), old, text)
 
     def test_min_length_3_preserved(self):
         ws = retrieval._wordset("ab abc lực đi ёж йод EI EIx")
@@ -460,7 +477,7 @@ class TestUnicodeWords(unittest.TestCase):
         self.assertEqual(retrieval._wordset("αβγδ שלום مرحبا 中文字"), set())
 
     def test_dedup_behaviour_unchanged_on_corpus(self):
-        a = OLD_WORD.findall(CORPUS[0] + " " + CORPUS[1])
+        a = GOLDEN_V214_JOINED
         b = retrieval._WORD.findall(unicodedata.normalize("NFC", CORPUS[0] + " " + CORPUS[1]))
         self.assertEqual(a, b)
 
