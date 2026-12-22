@@ -1,7 +1,18 @@
 # Lịch sử thay đổi — Trợ lý bài giảng
 
-Điểm chấm bằng `app\eval.py` trên `data\eval\questions.txt` (11 câu: 7 динамика bài 27.11, 4 стромех).
-Tài liệu đánh giá kiến trúc & lộ trình: `docs\AUDIT_REPORT.md`, `docs\ARCHITECTURE.md`, `docs\ROADMAP.md`, `docs\EVALUATION_PLAN.md`.
+## v2.15.3-rc.2 — 22/12/2026
+
+- Thông báo dựng xong chỉ mục không còn in đường dẫn, kèm kiểm thử hồi quy (PR #5).
+- Thêm mẫu PR, quy tắc bỏ qua tệp tạm và lệnh `security_check.py --outgoing` để quét commit trước khi đẩy (PR #6).
+- Rút gọn `AGENTS.md`, chuyển 21 quy tắc và Definition of Done sang `docs/security/RULES_1_21.md` (PR #7).
+
+Không đổi thuật toán, định dạng dữ liệu hay runtime. Chưa xử lý: tách từ dạng Unicode NFD và các dòng in đường dẫn trong `lecture_tool.py`, `exam.py`.
+
+## v2.15.3-rc.1 — 22/12/2026
+
+Ứng viên phát hành từ PR #4. Gồm đánh giá câu trả lời, bộ lọc tìm kiếm, nhiệm vụ học tập và các bản sửa SQLite trên Windows. Đã rút gọn hướng dẫn sử dụng và cập nhật phiên bản trên tab trình duyệt. Không đổi định dạng dữ liệu.
+
+Trước khi nâng cấp, sao lưu dữ liệu và chỉ mục. Nếu chỉ có chỉ mục cũ, dựng lại trong «index/lecture-v2». Chưa coi kiểm thử với dữ liệu tổng hợp là số đo chất lượng trên bài giảng thật.
 
 ## v2.15.3-dev — 22/12/2026 — Tương thích Windows: đóng kết nối SQLite tường minh; dữ liệu sai không gây HTTP 500
 - **Nguyên nhân lỗi Windows** (`PermissionError [WinError 32]` trên `data/assignments/backups/assignments-*.db`,

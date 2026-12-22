@@ -1,6 +1,8 @@
 """v2.14: thuật toán xếp hạng tách ra retrieval.py phải TƯƠNG ĐƯƠNG v2.12 ở cấu hình baseline; các tuỳ chọn mới
 (lọc ngày/loại, mở rộng ngữ cảnh, khử trùng, reranker) chỉ có tác dụng khi bật."""
 import argparse
+import contextlib
+import io
 import os
 import random
 import unittest
@@ -258,6 +260,27 @@ class TestSearchIntegration(unittest.TestCase):
                                                    category=None, configs="rrf_k20,no_summary", k=8, tag="t"))
             res = list((data / "eval" / "results").glob("*-ablate-t.json"))
             self.assertEqual(len(res), 1)
+
+
+class TestIndexLogPrivacy(unittest.TestCase):
+    """Quy tắc 17: thông báo hoàn tất không in đường dẫn chỉ mục (kể cả đường dẫn có dấu và khoảng trắng)."""
+
+    def test_done_message_hides_index_path(self):
+        _helpers.install_fakes(self.addCleanup)
+        with _helpers.TempDir() as tmp:
+            root = tmp / "Riêng tư Лекции mật"
+            root.mkdir()
+            data, _ = _helpers.make_data(root)
+            idx = root / "chỉ mục thử"
+            idx.mkdir()
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                _helpers.build_index(data, idx)
+            text = out.getvalue() + err.getvalue()
+            self.assertTrue((idx / "manifest.json").exists())
+            self.assertRegex(text, r"Xong: \d+ đoạn \(lecture: \d+\)")
+            for private in (str(idx), str(root), root.name, idx.name):
+                self.assertNotIn(private, text)
 
 
 if __name__ == "__main__":
