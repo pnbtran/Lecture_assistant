@@ -431,5 +431,3 @@ class Operational(Isolated):
         self.assertFalse(evidence.unsupported("$M=qL^2/8$", "$M = qL^{2}/8$"))
         self.assertFalse(evidence.unsupported("Lực bằng −25000 N", "Усилие равно -25 кН"))
         self.assertTrue(evidence.unsupported("Lực bằng −25 N", "Усилие равно -25 кН"))
-
-
