@@ -1,5 +1,7 @@
 # Báo cáo Audit — Lecture Assistant v2.12
 
+Báo cáo lịch sử v2.12. Xem [đợt bảo trì 30/12/2026](STABILIZATION.md) để đối chiếu phiên bản, dữ liệu và giới hạn hiện tại.
+
 Ngày audit: 21/12/2026 · Phạm vi: toàn bộ `app/*.py`, `setup.ps1`, `*.bat`, `requirements*.txt`, `.gitignore`,
 cấu trúc `data/` và `index/` (chỉ đọc số liệu thống kê, không đọc nội dung bài giảng).
 

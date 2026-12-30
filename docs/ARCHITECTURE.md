@@ -1,115 +1,39 @@
-# Kiến trúc thực tế — Lecture Assistant (mốc v2.12, cập nhật đến v2.15)
+# Kiến trúc Lecture Assistant · v2.17.2-dev
 
-Tài liệu này mô tả **mã nguồn đang có**, không phải kiến trúc mong muốn. Mọi khẳng định có dẫn file/hàm để kiểm lại.
-Phần "Bổ sung từ v2.13–v2.15" ở cuối ghi rõ những gì được thêm trong nhánh `dev/v2.13-v2.15`.
+Bản bảo trì 30/12/2026. Xem [kết quả đo và cách phục hồi](STABILIZATION.md) và [chính sách dự án](security/SECURITY_POLICY.md). Những nhận xét về v2.12 trong báo cáo cũ có thể đã lỗi thời.
 
-## 1. Tổng quan
+## Bắt đầu đọc mã
 
-Ứng dụng Python một tiến trình, không framework, không cơ sở dữ liệu (đến v2.12). Mọi trạng thái là **file thường**
-trong `data/` (dữ liệu người dùng) và `index/` (chỉ mục, lịch sử). Model chạy cục bộ qua **Ollama** (HTTP 127.0.0.1:11434)
-và **faster-whisper** (CTranslate2, GPU).
-
-```
-                 ┌────────────── app.py (http.server, 127.0.0.1:8765, 1 trang HTML nhúng) ──────────────┐
-                 │  /api/ask → rag.answer      /api/check → rag.verify_answer      /api/index → job      │
-                 │  /api/process → lecture_tool.process (từng file) → job_index      /api/exam → exam.run │
-                 │  auto_loop (60 s) → watch.pending → job_lectures                                      │
-                 └──────────────────────────────────────────────────────────────────────────────────────┘
- data/lectures/<môn>/*.m4a
-      │  lecture_tool.transcribe  (faster-whisper large-v3, fp16, batch 8, VAD 0.25, preemphasis)
-      ▼
- data/lecture_out/<môn>/<bài>/<bài>.segments.jsonl   ← BẢN GỐC, ghi dần (resume được), .meta.json = mốc "xong"
-      │  clean_segments (lọc ảo giác Whisper) → apply_glossary (data/glossary/_chung.txt + <môn>.txt)
-      │  → .transcript.txt/.srt/.transcript.json, .corrections.tsv
-      │  extract_keywords (pymorphy3 + wordfreq)
-      │  summarize (map-reduce, qwen3.5:9b qua Ollama, JSON) → .summary.json  (có trường "admin" = thông báo)
-      │  write_report → .report.md ;  terms.suggest → data/glossary/<môn>.goi_y.txt
-      ▼
- rag.cmd_index: discover(lecture_out, papers, notes) → chunks_from_* → ollama_embed(bge-m3) → index/
-      index/chunks.jsonl + emb.npy (float32, L2-norm) + manifest.json (+ bm25_tokens.json cache)
-      ghi file tạm + index.commit → os.replace (an toàn khi mất điện)
-      ▼
- rag.answer:  expand_query (Qwen dịch VI→RU + từ khoá, JSON)  →  search (RRF dense+BM25+cụm từ)
-              → ANSWER_PROMPT (nguồn đánh số [n]) → generate_guarded (chống lặp) → check_citations
-              → verify (Qwen, bắt buộc dẫn câu gốc) → quote_found (code đối chiếu câu gốc)
-```
-
-## 2. Thành phần
-
-| File | Vai trò | Phụ thuộc chính |
+| Khi cần kiểm tra | Điểm vào trong `app/` | Nơi xử lý chính |
 |---|---|---|
-| `app/lecture_tool.py` | Phiên âm, làm sạch, glossary, từ khoá, tóm tắt, báo cáo | faster-whisper, av, pymorphy3, wordfreq, requests |
-| `app/rag.py` | Cắt đoạn, chỉ mục, tìm kiếm, trả lời, kiểm tra chéo, phân tích đề | numpy, pypdf, openpyxl, requests |
-| `app/app.py` | Web UI + API + job nền + tự xử lý ghi âm | stdlib http.server |
-| `app/boards.py` | Ảnh chụp bảng → mốc thời gian (EXIF), OCR tuỳ chọn (gemma3:4b) | pillow |
-| `app/exam.py` | Bộ ôn thi (thẻ hỏi–đáp + câu gốc) | rag, Ollama |
-| `app/terms.py` | Gợi ý glossary từ từ lạ | pymorphy3 |
-| `app/watch.py` | Phát hiện ghi âm mới, khoá `.auto.lock` | — |
-| `app/eval.py` | Chấm điểm trên `data/eval/questions.txt` | rag |
-| `app/bench.py` | So cấu hình Whisper (ký tự/phút) | faster-whisper |
-| `app/transcript.py` | Đọc lại lời giảng theo mốc giờ, dịch Nga–Việt, đọc tóm tắt máy | lecture_tool, rag, Ollama |
-| `app/study.py` | Từ vựng, sơ đồ tư duy, thẻ khái niệm, tiến độ ôn tập | transcript, exam, Ollama |
-| `app/security_check.py` | Kiểm tra cổng, biến môi trường, phiên bản, lỗ hổng gói (gửi tên+phiên bản gói tới PyPI) | requests |
-| `setup.ps1`, `*.bat` | Cài môi trường dùng chung `D:\research_assistant\runtime`, khởi chạy | PowerShell, cmd |
+| Mở web, quyền phiên, việc nền | `app.py`, `H`, `Server`, `job_lectures` | `_page()` ghép `ui/index.html`, `style.css` và sáu tệp JavaScript theo thứ tự cố định |
+| Trang đọc, công thức, thẻ, ngày | `ui/core.js` | `reader.js`, `math.js`, `study.js`, `quiz.js`, `dates.js`. Khởi động lại sau khi sửa |
+| Ghi âm và tóm tắt | `lecture_tool.process` | `transcribe`, `summarize`, `lecture_terms.py`, `safe_files.py` |
+| Tự xử lý | `watch.pending`, `app.auto_loop` | Web và tiến trình theo dõi dùng chung khóa hệ điều hành trên `.auto.lock`. Tệp còn sau khi đóng là bình thường. CLI trực tiếp cần chạy riêng |
+| Chỉ mục và tìm kiếm | `rag.cmd_index`, `load_index_cached`, `search_prepared` | `lexical.py` tách từ và tính BM25, `retrieval.py` xếp hạng cùng độ gần vector. `rag.py` quản lý cache và gọi Ollama |
+| Hỏi đáp | `rag.answer` | `citations.py` tách nhận định và tìm câu trích. `verification.py` phân loại. `evidence.py` kiểm tra dấu, đơn vị và biểu thức cùng `quantities.py` |
+| Dịch, thẻ | `transcript.py`, `study.py` | Cảnh báo dịch tính lại từ hai văn bản. Thẻ đã lưu vẫn mở được khi tóm tắt cũ hết hạn |
+| Nhiệm vụ | `assignments.py` | `assignment_rules.py` nhận diện, phân loại và tính hạn. `assignments.connect` từ chối schema mới hơn trước khi tạo bảng |
 
-## 3. Luồng dữ liệu & định dạng
+## Dữ liệu cần giữ
 
-| Dữ liệu | Nơi lưu | Ai ghi | Ghi chú |
-|---|---|---|---|
-| Audio gốc | `data/lectures/<môn>/` | người dùng | không bao giờ bị code sửa |
-| Bản phiên âm gốc | `<bài>.segments.jsonl` | `transcribe` | **bị xoá khi chạy `--force`** (xem AUDIT A10) |
-| Metadata | `<bài>.meta.json` | `transcribe`, `process`, `boards` | `recorded_at` = `creation_time` của file m4a (UTC) |
-| Tóm tắt | `<bài>.summary.json` | `summarize` | do LLM viết; có `admin` = thông báo của giảng viên |
-| Chỉ mục | `index/{chunks.jsonl,emb.npy,manifest.json}` | `cmd_index` | `manifest.files[key].sig` = size-mtime (+ hash glossary) |
-| Lịch sử hỏi | `index/history.jsonl` | `app._save`, `rag.py ask --save` | dữ liệu cá nhân |
-| Kết quả eval | `data/eval/results/*.json` | `eval.py run` | |
+1. `data/lectures/<môn>/` chứa ghi âm. Giữ tên riêng cho từng bài kể cả khi đổi đuôi. `data/lecture_out/<môn>/<bài>/` chứa bản máy, bản sửa, mức âm thanh và các tệp dẫn xuất. Không dọn thư mục này như cache.
+2. `.segments.jsonl` ghi nối từng đoạn. `.resume.json` nhận diện âm thanh mới bằng SHA-256. Sau khi ghi hết, đồng bộ tệp rồi mới công bố `.meta.json` chứa số đoạn. Bản cũ thiếu mã nguồn chỉ có thể kiểm tra một phần. `review.py` lưu bản sửa riêng. Khi chạy `--force` cặp segments và meta cũ được đổi tên trước khi ghi.
+3. Tóm tắt lưu từng phần vào `.summary.json.partial`. Khóa gồm đoạn đã chia, môn, ngôn ngữ, câu lệnh, tên model và cấu hình ngữ cảnh. Chỉ thay bản hoàn chỉnh khi đã tổng hợp xong. `summary_current` kiểm tra bản máy, từ điển và lịch sử sửa. Với bản cũ thiếu chữ ký, thời gian sửa tệp chỉ là dấu hiệu. Dùng lại cùng tên model cho trọng số khác cần chủ động đánh giá lại.
+4. `index/lecture-v2/` chứa vector, đoạn văn, metadata và lịch sử riêng tư. `index.commit` đánh dấu lượt ghi cần hoàn tất. Khi bị khóa, không đọc lẫn hai phiên bản. Cache BM25 xét thứ tự và nội dung đầy đủ. **Cập nhật chỉ mục** sau khi sửa nguồn. Chỉ mục cũ không tự theo dõi mọi thay đổi ngoài ứng dụng.
+5. Giữ cả `data/assignments/assignments.db`, ngày đã duyệt, lịch, môn, bộ thẻ, phản hồi, bản dịch và các bản sao. Dừng mọi tiến trình ghi trước khi sao lưu cả `data/` và `index/`.
 
-Loại đoạn (`kind`): `lecture` (cửa sổ ≤ 900 ký tự / ≤ 120 s, gối 1 câu), `summary` (mỗi section + mỗi `admin`),
-`board` (ảnh đã OCR), `pdf` (≤ 1200 ký tự/trang), `table` (1 dòng), `note`.
+## Chạy cục bộ và thay model
 
-Môn học = thư mục cấp 1 (`rag.subject_of`). Ngày bài = đọc từ **tên file** (`rag.doc_date`).
+- `start_assistant.bat` dùng `RA_PYTHON` và `RA_OLLAMA` hoặc runtime bên cạnh dự án. `app.py` nghe ở `127.0.0.1:8765` mặc định. Trình duyệt đổi mã mở dùng một lần lấy phiên 30 phút. `--no-browser` không tự mở phiên.
+- `offline.py` giới hạn Ollama ở loopback, kiểm tra model cục bộ. Web dùng Ollama và MathML nội bộ. Luồng Claude tùy chọn nằm riêng ở CLI, không dùng trong quy trình bảo trì này.
+- Web dùng Whisper `large-v3` và tóm tắt mặc định `qwen3.5:9b`. CLI có `--model`, `--model-dir` và `--llm-model`. Chỉ dùng trọng số đã có tại máy. Giữ cấu hình cũ và thử trên bài riêng trước khi đổi.
+- Đặt `RAG_CHAT_MODEL`, `RAG_VERIFY_MODEL`, `RAG_SECOND_MODEL` trước khi mở ứng dụng. Hai model sinh hiện được phép là `qwen3.5:9b` và `gemma3:4b`. `RAG_EMBED_MODEL` dùng `bge-m3` hoặc `bge-m3:latest`. Thay model nhúng phải dựng lại chỉ mục và kiểm tra kích thước vector. Model khác cần rà soát danh sách cho phép, định dạng đầu ra, chất lượng và VRAM.
+- Trên GPU 8 GB, tránh để hai tác vụ suy luận chạy đồng thời. Theo dõi VRAM toàn máy. Phiên âm nhả cache Whisper trước bước tóm tắt bằng Ollama. `LECTURE_TOOL_NUM_CTX` mặc định 8192 cho bước tóm tắt.
 
-## 4. Tìm kiếm (thuật toán hiện tại — baseline)
+## Các module liên quan
 
-`rag.search` (mốc v2.12):
-1. Truy vấn: câu gốc + (nếu không phải tiếng Nga) bản dịch RU + chuỗi từ khoá RU do Qwen sinh (`expand_query`).
-2. Mỗi truy vấn → 1 danh sách dense (cosine với bge-m3, query nhúng trên **CPU** `num_gpu=0`) và 1 danh sách BM25
-   (k1 = 1,4; b = 0,75; token đưa về lemma bằng pymorphy3).
-3. Thêm 1 danh sách "cụm từ" (cặp từ liền nhau/cách 1 từ của truy vấn RU), **trọng số 2**.
-4. Ghép bằng **RRF**: Σ w / (60 + rank), mỗi danh sách lấy 60 vị trí đầu, chỉ tính điểm > 0.
-5. Đoạn `summary` nhân 0,6; tối đa 2 đoạn summary, mỗi đoạn kéo theo đoạn lời giảng gốc khớp nhất cùng khoảng thời gian.
-6. 4 đoạn bài giảng đứng đầu (rank 0–3) được nối thêm **đoạn liền sau** (bỏ phần gối đầu).
-7. Lọc: `kinds`, `doc_filter` (chuỗi con tên tài liệu), `subject` (tên thư mục), `exclude_files`.
-8. Tuỳ chọn tìm chung chỉ mục luận văn (`search_thesis_index`, ≤ 3 đoạn, ngưỡng sim ≥ max(0,45, best−0,12)).
-
-## 5. Sinh và kiểm chứng câu trả lời
-
-- `ANSWER_PROMPT`: chỉ dùng nguồn đánh số, mỗi câu phải có [n], có ngày bài trong tiêu đề nguồn, có "Today is …".
-- `check_citations`: gỡ [n] không tồn tại. `normalize_citations`: chuyển [n] đứng sau dấu chấm về trước.
-- `verify`: model kiểm tra (mặc định **cùng** `qwen3.5:9b`) gán `supported|partial|unsupported|off_topic`
-  và phải trả `quote` nguyên văn; code `quote_found` kiểm tra quote có trong nguồn được trích (cho lệch ≤ 1 từ dài,
-  chặn cặp trái nghĩa). Không có quote hợp lệ → `unverified`.
-- Web: trả lời trước (`/api/ask`), kiểm tra sau (`/api/check`).
-
-## 6. Tài nguyên & đồng thời
-
-- Một `LLM_LOCK` cho mọi việc dùng Ollama; một `JOB` nền tại một thời điểm; khi có job, `/api/ask` trả 409.
-- Whisper large-v3 fp16 và Qwen 9B không cùng nằm trên GPU 8 GB: `process` xoá `_MODEL_CACHE` trước bước tóm tắt.
-- `OLLAMA_MAX_LOADED_MODELS=2`: bge-m3 (CPU) + 1 model GPU.
-- Chỉ mục nạp toàn bộ vào RAM (`_INDEX_CACHE`), đọc lại khi `manifest.json` đổi; BM25 dựng lại khi danh sách id đổi.
-
-## 7. Bảo mật (giữ nguyên, không thay đổi trong v2.13–v2.15)
-
-Chỉ nghe 127.0.0.1; kiểm `Host`, `Origin`, `Sec-Fetch-Site`, `Content-Type: application/json` cho POST; CSP `default-src 'self'`;
-đường dẫn media kiểm từng phần (`safe_under`); `.gitignore` chặn `data/`, `index/`, audio, ảnh, zip.
-
----
-
-## 8. Bổ sung từ v2.13–v2.15 (nhánh `dev/v2.13-v2.15`)
-
-Trạng thái: ✅ có trong mã · 🚧 đang làm (chưa có trong mã).
-
-| Module mới | Vai trò | Ghi dữ liệu ở |
+| Module | Vai trò | Ghi dữ liệu ở |
 |---|---|---|
 | ✅ `app/metrics.py` | Hàm tính chỉ số thuần (Recall@k, MRR, citation P/R, abstention, P50/P95, bootstrap) | — |
 | ✅ `app/evalset.py` | Định dạng bộ câu hỏi mở rộng (ID, CAT, SPLIT, STATUS…), chia dev/test ổn định, sinh ứng viên `pending_review` | `data/eval/candidates_*.txt` (file mới) |
@@ -121,7 +45,10 @@ Trạng thái: ✅ có trong mã · 🚧 đang làm (chưa có trong mã).
 | ✅ `app/rerank.py` | Giao diện reranker; backend ONNX cục bộ **tắt mặc định**, không tự tải model | — |
 | ✅ `app/verification.py` | 5 trạng thái SUPPORTED / PARTIALLY_SUPPORTED / INFERRED / CONTRADICTED / NOT_FOUND | — |
 | ✅ `app/lecture_dates.py` | Ngày bài giảng có nguồn gốc (tên file, metadata audio, file khai báo) + phát hiện mâu thuẫn | đọc `data/lecture_dates.json` (tuỳ chọn) |
-| ✅ `app/assignments.py` | Phát hiện, phân loại, theo dõi nhiệm vụ; quy đổi hạn theo ngày bài; mâu thuẫn; xuất MD/ICS | `data/assignments/assignments.db` (SQLite) |
-
-Nguyên tắc chung của phần bổ sung: **cấu hình mặc định giữ đúng hành vi v2.12** cho phần trả lời; mọi thứ mới
-ghi vào file/thư mục mới; không sửa, không xoá file dữ liệu có sẵn.
+| ✅ `app/assignments.py` | Lưu và quét nhiệm vụ cùng `assignment_rules.py`, quy đổi hạn theo ngày bài; mâu thuẫn; xuất MD/ICS | `data/assignments/assignments.db` (SQLite) |
+| ✅ `app/progress.py` (v2.16) | Tiến độ dạng số của việc nền; chỉ nhận tên bước cố định và hai con số | — |
+| ✅ `app/quantities.py` (v2.16) | Đọc số liệu, dấu âm, đơn vị, công thức trong câu Nga/Việt; dùng cho cảnh báo số liệu của thẻ khái niệm (chỉ so trị tuyệt đối) và chấm số liệu phiên âm (v2.17.1, có so dấu) | — |
+| ✅ `app/integrity.py` (v2.17) | Cờ cho từng đoạn, khoảng trống, đầu/cuối tệp; đo mức âm thanh | `<bài>.levels.json` |
+| ✅ `app/review.py` (v2.17) | Bản sửa của người học, chồng lên bản máy khi đọc (`lecture_tool.load_segments`). Bản sửa không có lời chỉ có tác dụng ở chỗ máy không hiện lời nào (v2.17.1), trừ loại `removed`: người học bỏ câu máy bịa, trang đọc vẫn hiện gạch ngang (v2.17.2) | `<bài>.review.json`, `<bài>.retry.json` |
+| ✅ `app/retranscribe.py` (v2.17) | Phiên âm lại một đoạn bằng nhiều cấu hình | qua `review.py` |
+| ✅ `app/asr_eval.py` (v2.17) | WER, CER, bỏ sót, đúng số liệu và dấu… trên đoạn có bản chép tay; bỏ qua ca không hợp lệ, kèm lý do | `data/eval/asr/`, `data/eval/results/asr-*.json` |

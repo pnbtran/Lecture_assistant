@@ -1,5 +1,49 @@
 # Lịch sử thay đổi — Trợ lý bài giảng
 
+## Bảo trì 30/12/2026 · bản thử trên nền v2.17.2-dev
+
+- Tách giao diện, thuật ngữ, quy tắc nhiệm vụ, BM25 và trích dẫn. Giữ điểm vào và định dạng dữ liệu hiện có.
+- Đối chiếu nội dung nguồn khi dùng cache. Giữ bản tóm tắt cũ tới khi hoàn tất, lưu mốc làm tiếp, báo lỗi khi một phần công việc thất bại.
+- Cảnh báo dấu, đơn vị, số mũ và công thức. Kiểm tra số với chính câu được trích. Đánh dấu thêm khoảng im lặng xen âm thanh ở đầu và cuối bài.
+- Bổ sung workflow Windows và các kiểm thử hồi quy, gồm 32 ca trong `test_stabilization.py`. Bộ kiểm thử hiện có 369 ca, trong đó 4 ca cần công cụ sao lưu riêng. Xem [kết quả và giới hạn](docs/STABILIZATION.md) trước khi dùng trên dữ liệu thật.
+
+## v2.17.2-dev — 27/12/2026 — Bỏ câu máy bịa
+
+- **Nút “Đoạn này không có lời”** trong tab Đọc bài giảng, mục Kiểm tra / sửa: bỏ một câu Whisper bịa mà bộ lọc không nhận ra. Trang hiện lại đúng chữ sẽ bị bỏ và chỉ bỏ sau khi bạn xác nhận.
+- Dòng đã bỏ vẫn hiện, gạch ngang, hoàn tác được hoặc gõ lời thật để thay. Bản máy và lịch sử sửa giữ nguyên (`app/review.py`, `app/transcript.py`).
+- Hỏi đáp thôi dùng câu đó sau khi chọn **Cập nhật chỉ mục**. Tóm tắt máy, thẻ và nhiệm vụ đã tạo từ câu đó không tự làm lại.
+- Chữ đã đổi từ lúc mở trang (phiên âm lại, sửa ở tab khác) thì máy chủ từ chối. Lưu ô trống vẫn bị từ chối như v2.17.1.
+- **Nút “Tạo tiếp phần còn thiếu” không còn làm mất thẻ (28/12/2026).** Trước đây, sau khi câu lệnh tạo thẻ, glossary hoặc bản phiên âm đổi, nút viết lại cả bộ thẻ và mọi lượt duyệt mất hiệu lực. Câu mới trùng ý cũng đẩy thẻ cũ ra ngoài. Nay nút chỉ viết cho phần chưa có thẻ, giữ nguyên thẻ cũ cùng thứ tự, và báo khi không có gì để viết thêm (`app/study.py`, `app/exam.py`). Chưa có nút viết lại cả bộ.
+- Thêm loại bản sửa `removed` trong `<bài>.review.json`, không cần chuyển đổi dữ liệu. Nếu quay lui: v2.17.1 hiện lại câu đã bỏ, v2.17.0 giấu hẳn đoạn đó.
+
+## v2.17.1-dev — 27/12/2026 — Dấu của số liệu, bản sửa trống, ca đo không hợp lệ
+
+- **Sai dấu không còn được tính là đúng khi chấm phiên âm:** trước đây `-3,7` và `+3,7`, `10⁻³` và `10³` bị coi là giống nhau. Nay phân biệt được, nhận cả dấu trừ Unicode và «минус 3,7». Gạch nối, khoảng `10–15` và gạch câu không bị hiểu thành dấu âm (`app/quantities.py`, `app/asr_eval.py`).
+- **Chấm số liệu riêng** theo giá trị, dấu và đơn vị, không theo cách viết. Cột “s.dấu” đếm số đúng trị tuyệt đối mà sai dấu.
+- **Chuẩn hoá chữ đổi từ v1 sang v2**, ghi ở trường `normalization` của tệp kết quả. Không so WER, CER giữa hai phiên bản.
+- **Bản sửa trống không còn làm mất lời giảng:** máy chủ từ chối thay đoạn có lời bằng ô trống, khoảng trắng, ký tự tàng hình hoặc chỉ dấu câu, và nêu lý do ngay trong ô sửa. Bản sửa trống lưu từ v2.17 bị bỏ qua khi đọc, không bị xoá. Xác nhận “không có lời” và hoàn tác vẫn như cũ (`app/review.py`, `app/transcript.py`).
+- **Ca đo không hợp lệ bị bỏ qua, kèm lý do,** thay vì bị tính nhầm là im lặng hoặc làm dừng cả lượt đo. Tệp ca không bị sửa.
+- **Trung vị lệch mốc giờ** đúng cả khi số mẫu chẵn.
+- **Mất điện giữa một chữ Nga:** chỗ cắt rơi vào giữa ký tự 2 byte từng làm bài không mở, không chạy tiếp được và chặn cập nhật chỉ mục của mọi bài. Nay chỉ bỏ đúng dòng dở (`app/lecture_tool.py`).
+- Không đổi cấu hình Whisper, model, context, dependency, chính sách bảo mật, định dạng dữ liệu hay bản phiên âm gốc.
+- Kiểm thử cũ `test_silence` từng lấy ca loại `clear` để trống làm ca im lặng, đúng lỗi vừa sửa. Đã đổi đầu vào sang loại `silence`, phần kiểm giữ nguyên.
+
+Chưa có bản chép tay đã kiểm tra, nên **chưa có số đo nào cho thấy phiên âm chính xác hơn**. Whisper thật chưa chạy lại trong đợt này. Xem [cách đo và kết quả kiểm thử](docs/TRANSCRIPTION_BENCHMARK.md), [phát hiện còn lại và đề xuất](docs/TRANSCRIPTION_IMPROVEMENT_PLAN.md).
+
+## v2.17.0-dev — 25/12/2026 — Kiểm tra và sửa bản phiên âm
+
+- **Sửa lỗi mất lời giảng:** nếu máy tắt giữa lúc ghi rồi chạy tiếp, mọi đoạn sau dòng dở từng bị mất mà bài vẫn được đánh dấu xong.
+- **Chỗ cần kiểm tra:** tab Đọc bài giảng đánh dấu đoạn thưa chữ, đoạn lặp, đoạn trải dài, khoảng trống, đầu và cuối bản ghi, và các đoạn trước đây bị ẩn không báo (`app/integrity.py`). Cờ là gợi ý nghe lại, không phải kết luận.
+- **Nghe, sửa, phiên âm lại một đoạn:** nghe đúng đoạn, gõ lại, hoặc thử 8 cấu hình Whisper rồi chọn. Bản máy giữ nguyên, hoàn tác được (`app/review.py`, `app/retranscribe.py`).
+- **Lưu độ tin cậy** của Whisper và cấu hình đã dùng cho các bài phiên âm từ nay.
+- **Đo chất lượng bằng bản chép tay:** `do_phien_am.bat`, `app/asr_eval.py`.
+- **Tuỳ chọn `--fine-timestamps`** cho mốc giờ chi tiết hơn, mặc định tắt.
+- Cấu hình phiên âm mặc định không đổi. Chữ của các bài hiện có không đổi.
+- **Câu rác không còn kéo theo lời thật:** trước đây một câu như “Субтитры сделал…” làm mất cả đoạn 30 giây đứng cạnh.
+- Sửa phép đo RAM luôn trả về trống trên Windows (`app/runinfo.py`).
+
+Chưa đo: WER, CER, tỷ lệ cảnh báo đúng. Bộ kiểm thử đạt trên Windows (271 ca, trước khi sửa phép đo RAM). Whisper thật đã chạy trên GPU; chưa cấu hình nào đủ tốt để đổi mặc định. Xem [audit](docs/TRANSCRIPTION_AUDIT.md), [benchmark](docs/TRANSCRIPTION_BENCHMARK.md), [kế hoạch](docs/TRANSCRIPTION_IMPROVEMENT_PLAN.md).
+
 ## v2.16.0-dev — 22/12/2026 — Giao diện mới, đọc lại bài giảng và ôn tập
 
 - **Giao diện mới:** khung đọc trích đoạn gốc cạnh câu trả lời, trình phát cố định, nền tối, dùng được trên điện thoại.
@@ -9,8 +53,14 @@
 - **Gỡ tóm tắt bằng Claude khỏi web.** Web không còn chức năng gửi nội dung ra ngoài. Dòng lệnh `lecture_tool.py --llm claude` giữ nguyên.
 - **Sửa lỗi:** kiểm tra chéo thất bại mà không báo; hai bản ứng dụng cùng chiếm một cổng trên Windows gây báo “phiên hết hạn”.
 - Dữ liệu mới nằm trong `data/study/` và `*.translation_vi.json`. Không sửa bản ghi gốc, không đổi chỉ mục.
+- **Ngày bài giảng thống nhất:** hỏi đáp, bộ lọc, thư viện, ôn tập và nhiệm vụ dùng chung một bảng ngày. Khi tên tệp và bản ghi âm nêu hai ngày khác nhau, ngày là “chưa xác định”. Bật bộ lọc ngày thì các bài này không được xét, kèm số lượng và lý do. Không lọc thì vẫn hiện đủ. Xác nhận ngày đúng ở tab Nhiệm vụ học tập, mục **Ngày bài giảng** (`app/lecture_dates.py`).
+- **Cảnh báo số liệu trên thẻ khái niệm:** so số trong đáp án với lời giảng, đọc được số viết bằng chữ tiếng Nga, dấu phẩy thập phân, đơn vị và công thức. Tách “có thể mâu thuẫn” với “chưa xác minh”, kèm đoạn lời giảng và mốc giờ. Người học xác nhận hoặc sửa. Không tự sửa, ẩn hay xóa thẻ (`app/quantities.py`, `app/verification.py`, `app/study.py`). Bộ ôn thi xuất ra cũng có cảnh báo này.
+- **`data/exclude.txt`:** bỏ một bài khỏi tìm kiếm và chỉ mục mà không xóa tệp.
+- **`--force` không còn xóa bản phiên âm cũ:** bản cũ được đổi tên thành `<bài>.segments.bak-<giờ>.jsonl`.
+- **Chuẩn hóa Unicode NFC** khi tách từ và đối chiếu câu trích. Bộ đệm từ khóa tự dựng lại một lần, không cần dựng lại chỉ mục.
+- **Tiến độ dạng số** (“Bài 2/5”, “Phiên âm 43%”) hiện trên web. Nhật ký không còn tên bài, đường dẫn và lỗi thô (`app/progress.py`).
 
-Chưa đo trên bài giảng thật: chất lượng bản dịch, chất lượng thẻ khái niệm và thời gian chạy.
+Chưa đo trên bài giảng thật: chất lượng bản dịch, chất lượng thẻ khái niệm, tỷ lệ cảnh báo số liệu đúng và thời gian chạy.
 
 ## v2.15.3-rc.2 — 22/12/2026
 

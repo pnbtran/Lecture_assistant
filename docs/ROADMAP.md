@@ -1,5 +1,7 @@
 # Lộ trình v2.13 → v3.0
 
+**Tạm dừng phát triển tính năng.** Ưu tiên các điều kiện nghiệm thu trong [đợt bảo trì 30/12/2026](STABILIZATION.md). Trạng thái trong các mục cũ thuộc từng mốc lịch sử.
+
 Mỗi mục: **Vấn đề · Nguyên nhân · Giải pháp · File · Tài nguyên · Rủi ro · Kiểm thử · Nghiệm thu.**
 ID trong ngoặc tham chiếu `AUDIT_REPORT.md`. “Tài nguyên” là **ước tính trước khi đo** trừ khi ghi “đã đo”.
 Nguyên tắc chung: mọi thay đổi bật/tắt được bằng cấu hình; mặc định chỉ đổi khi eval cho bằng chứng; không ghi đè dữ liệu gốc.
@@ -49,7 +51,13 @@ Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🚧 đang làm �
 
 ---
 
-## v2.16 — Data hygiene & an toàn dữ liệu 🔜
+## v2.16 — Data hygiene & an toàn dữ liệu ✅ mã + kiểm thử tổng hợp · ⏳ chưa đo trên máy thật
+
+Đã làm: `data/exclude.txt`; `--force` giữ bản cũ; mục “Ngày bài giảng” và một bảng ngày dùng chung; chuẩn hoá NFC; tiến độ
+dạng số trên web; log không còn tên bài và lỗi thô. `--llm auto` chỉ dùng Ollama và KaTeX đã bỏ từ trước.
+Khác kế hoạch: web hiện tiến độ qua `app/progress.py` thay cho việc đưa stderr lên trang, vì stderr có thể chứa đường dẫn riêng.
+Bổ sung (duyệt 22/12/2026): cảnh báo số liệu trên thẻ khái niệm (`app/quantities.py`).
+Còn lại: số đo trước/sau trên bộ câu hỏi thật, kiểm thử Windows, CodeQL.
 
 | | |
 |---|---|
@@ -69,7 +77,13 @@ Trạng thái: ✅ đã làm trong nhánh `dev/v2.13-v2.15` · 🚧 đang làm �
 | Chuẩn hoá NFC trong `rag.py` | `tokenize` (BM25, `TOKEN_RE`) và `_qtoks` (`quote_found`) chuẩn hoá NFC trước khi tách từ; thêm **phiên bản bộ tách từ** vào khoá cache `bm25_tokens.json` để cache cũ tự hết hạn | Kiểm thử hồi quy NFC = NFD cho tiếng Nga (й, ё) và tiếng Việt; `eval.py run --fast` + `eval.py ablate` trước/sau trên cùng chỉ mục: Recall@k và MRR không đổi (dữ liệu hiện có đều đã ở dạng NFC — kiểm 22/12: 35/35 tệp) |
 | Không đổi trong bản vá bảo mật | Cơ chế truy xuất giữ nguyên; SHA-256 trong `claude_web.catalog()` (mã nhận diện tệp) và digest nội dung duyệt (trình duyệt cũng tính SHA-256) giữ nguyên, không đổi thuật toán chỉ để tắt cảnh báo | — |
 
-## v2.17 — Công thức & sơ đồ kết cấu 🔜
+## v2.17 — Chất lượng phiên âm ✅ mã P0 + kiểm thử tổng hợp · ⏳ chưa đo trên máy thật
+
+Đã làm: sửa mất dữ liệu khi chạy tiếp; đánh dấu chỗ cần kiểm tra; sửa tay và phiên âm lại từng đoạn; bộ đo có bản chép tay.
+Còn lại: chép tay ít nhất 30 đoạn, quyết định VAD và mốc giờ, từ điển cá nhân (P1), tách người nói và phân loại nội dung (P2).
+Chi tiết: [audit](TRANSCRIPTION_AUDIT.md) · [benchmark](TRANSCRIPTION_BENCHMARK.md) · [kế hoạch](TRANSCRIPTION_IMPROVEMENT_PLAN.md).
+
+## Chờ xếp lịch — Công thức & sơ đồ kết cấu (trước đây là v2.17) 🔜
 
 | | |
 |---|---|
