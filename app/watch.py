@@ -10,7 +10,6 @@ khoá (data\\lecture_out\\.auto.lock) nên không bao giờ chạy chồng nhau.
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
 import time
@@ -26,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lecture_tool as lt  # noqa: E402
 
 EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma", ".mp4", ".mkv", ".webm", ".mov"}
-LOCK_MAX_AGE = 4 * 3600
+_LOCKS = {}  # giữ handle, hệ điều hành tự nhả nếu tiến trình bị đóng
 
 
 def pending(data: Path, settle: float = 90) -> list[Path]:
@@ -56,22 +55,35 @@ def lock_path(data: Path) -> Path:
 
 
 def take_lock(data: Path) -> bool:
-    lp = lock_path(data)
-    lp.parent.mkdir(parents=True, exist_ok=True)
+    """Khóa liên tiến trình. Không dùng tuổi tệp để đoán tiến trình còn sống."""
+    path = lock_path(data)
+    if path in _LOCKS:
+        return False
     try:
-        if lp.exists() and time.time() - lp.stat().st_mtime < LOCK_MAX_AGE:
-            return False
-        lp.write_text(json.dumps({"pid": os.getpid(), "time": time.strftime("%Y-%m-%d %H:%M:%S")}), "utf-8")
-        return True
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.open("a+b")
     except OSError:
         return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        stream.close()
+        return False
+    _LOCKS[path] = stream
+    return True
 
 
 def release_lock(data: Path) -> None:
-    try:
-        lock_path(data).unlink(missing_ok=True)
-    except OSError:
-        pass
+    # Giữ tên tệp ổn định. Xóa rồi tạo lại có thể cho phép hai khóa trên hai tệp khác nhau.
+    stream = _LOCKS.pop(lock_path(data), None)
+    if stream is not None:
+        stream.close()
 
 
 def main() -> None:
@@ -82,16 +94,16 @@ def main() -> None:
     ap.add_argument("--every", type=int, default=60, help="giây giữa hai lần nhìn thư mục")
     a = ap.parse_args()
     data = app.DATA
-    print(f"Theo dõi {data / 'lectures'} — thả file ghi âm vào thư mục môn, chép xong ~2 phút sẽ tự xử lý.")
+    print("Theo dõi data\\lectures — thả file ghi âm vào thư mục môn, chép xong ~2 phút sẽ tự xử lý.")
     print("Đóng cửa sổ này để dừng.\n")
     while True:
         new = pending(data)
         if new and take_lock(data):
             try:
-                print(time.strftime("%H:%M ") + f"Có {len(new)} ghi âm mới: " + ", ".join(p.name for p in new))
-                app.job_lectures("Строительная механика", "vi")
+                print(time.strftime("%H:%M ") + f"Có {len(new)} ghi âm mới.")
+                app.job_lectures("Строительная механика", "vi", pending=new)
             except Exception as e:
-                print(f"[!] Lỗi: {type(e).__name__}: {e}")
+                print(f"[!] Lỗi: {type(e).__name__}")
             finally:
                 release_lock(data)
         if a.once:

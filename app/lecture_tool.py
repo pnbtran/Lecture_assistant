@@ -17,15 +17,20 @@ Ví dụ:
 from __future__ import annotations
 
 import offline
+import progress
+import safe_files
+from lecture_terms import (
+    Glossary, Tok, _morph, analyze, apply_glossary, count_glossary, extract_keywords,
+    glossary_files, load_glossary, read_terms,
+)
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
 import time
-from collections import Counter, defaultdict
-from dataclasses import dataclass
 from datetime import datetime
 
 for _st in (sys.stdout, sys.stderr):          # tránh lỗi mã hóa (cp1251/cp1258) khi --help hoặc chuyển hướng ra file
@@ -33,7 +38,6 @@ for _st in (sys.stdout, sys.stderr):          # tránh lỗi mã hóa (cp1251/cp
         _st.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-from functools import lru_cache
 from pathlib import Path
 from string import Template
 
@@ -65,14 +69,14 @@ def fmt_ts(sec: float, ms: bool = False) -> str:
 def read_jsonl(path: Path) -> list[dict]:
     out = []
     if path.exists():
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:      # chỗ cắt có thể rơi vào giữa một chữ Nga (2 byte)
             for line in f:
                 line = line.strip()
                 if line:
                     try:
                         out.append(json.loads(line))
                     except json.JSONDecodeError:
-                        break  # dòng cuối bị cắt dở khi ngắt đột ngột
+                        continue  # dòng bị cắt dở khi ngắt đột ngột: bỏ đúng dòng đó, không bỏ các dòng sau
     return out
 
 
@@ -94,6 +98,7 @@ HALLUCINATION_RE = re.compile(
 )
 
 _MODEL_CACHE: dict = {}
+VAD = {"threshold": 0.25, "min_silence_duration_ms": 1500, "speech_pad_ms": 600}      # mặc định của phiên âm
 
 
 def setup_cuda_dlls() -> None:
@@ -154,12 +159,14 @@ def pick_device(args) -> tuple[str, str]:
 
 def get_model(args):
     device, compute = pick_device(args)
-    key = (args.model, device, compute)
+    key = (args.model, device, compute, args.model_dir, args.threads)
     if key not in _MODEL_CACHE:
         setup_cuda_dlls()
         from faster_whisper import WhisperModel
         log(f"[1/4] Nạp model Whisper '{args.model}' ({device}, {compute}) "
             f"— chỉ dùng model có sẵn")
+        # Chỉ giữ một model Whisper khi đổi cấu hình trên GPU 8 GB.
+        _MODEL_CACHE.clear()
         _MODEL_CACHE[key] = WhisperModel(
             args.model, device=device, compute_type=compute,
             cpu_threads=args.threads, local_files_only=True, download_root=args.model_dir,
@@ -178,6 +185,18 @@ def _leak_re(prompt: str | None):
     return re.compile(rf"(?:(?:{alt})[\s.,;]*){{3,}}", re.IGNORECASE)
 
 
+def cut_junk(text: str) -> str:
+    """Cắt câu rác quen thuộc, giữ lời thật đứng cạnh. Còn dưới 20 chữ cái thì coi cả đoạn là rác -> ''."""
+    if not HALLUCINATION_RE.search(text):
+        return text
+    kept = []
+    for sent in re.split(r"(?<=[.!?…])\s+", text):
+        m = HALLUCINATION_RE.search(sent)
+        kept.append(sent[:m.start()].strip() if m else sent)
+    left = " ".join(x for x in kept if x)
+    return left if sum(c.isalpha() for c in left) >= 20 else ""
+
+
 def clean_segments(segs: list[dict], prompt: str | None = None) -> list[dict]:
     """Bỏ câu ảo giác quen thuộc của Whisper, đoạn lặp liên tiếp và phần chép lại câu gợi ý."""
     leak = _leak_re(prompt)
@@ -188,7 +207,8 @@ def clean_segments(segs: list[dict], prompt: str | None = None) -> list[dict]:
         if leak is not None:
             text = leak.sub(" ", text).strip()
             text = re.sub(r"\s{2,}", " ", text)
-        if not text or HALLUCINATION_RE.search(text):
+        text = cut_junk(text)
+        if not text:
             continue
         if out and text.lower() == out[-1]["text"].lower():
             repeat += 1
@@ -234,22 +254,72 @@ def build_prompt(args) -> str | None:
     return prompt
 
 
+def keep_original(seg_path: Path, meta_path: Path) -> list[Path]:
+    """--force: đổi tên bản phiên âm cũ thành <bài>.segments.bak-<giờ>.jsonl, KHÔNG xoá. Tên mới không khớp
+    '*.segments.jsonl' / '*.meta.json' nên không lọt vào chỉ mục. Khôi phục: đổi tên ngược lại."""
+    stamp, n = time.strftime("%Y%m%d-%H%M%S"), 0
+    while True:
+        tag = stamp + (f"-{n}" if n else "")
+        pairs = [(p, p.with_name(p.name[:-len(ext)] + f".bak-{tag}" + ext))
+                 for p, ext in ((seg_path, ".jsonl"), (meta_path, ".json"))]
+        if not any(new.exists() for _, new in pairs):
+            break
+        n += 1
+    kept = []
+    for old, new in reversed(pairs):        # meta trước: đứt giữa chừng thì bài thành "chưa xong", không mất lời giảng
+        if old.exists():
+            old.rename(new)
+            kept.append(new)
+    if kept:
+        log("      Đã giữ bản phiên âm cũ (.bak-…), không xoá.")
+    return kept
+
+
+def segment_record(s, offset: float = 0.0) -> dict:
+    """Một đoạn Whisper -> dòng jsonl. Số đo độ tin cậy là trường thêm: mã cũ chỉ đọc start/end/text nên không ảnh hưởng."""
+    rec = {"start": round(s.start + offset, 2), "end": round(s.end + offset, 2), "text": s.text.strip()}
+    for k in ("avg_logprob", "no_speech_prob", "compression_ratio"):
+        v = getattr(s, k, None)
+        if isinstance(v, float) and v == v and abs(v) != float("inf"):
+            rec[k] = round(v, 3)
+    return rec
+
+
+def close_last_line(path: Path) -> None:
+    """Lần trước tắt máy giữa lúc ghi: thêm dấu xuống dòng để đoạn mới không dính vào dòng dở."""
+    if path.exists() and path.stat().st_size:
+        with open(path, "rb+") as f:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+
+
 def transcribe(audio: Path, outdir: Path, args) -> tuple[list[dict], dict]:
     stem = audio.stem
     seg_path = outdir / f"{stem}.segments.jsonl"
     meta_path = outdir / f"{stem}.meta.json"
 
-    if args.force:
-        seg_path.unlink(missing_ok=True)
-        meta_path.unlink(missing_ok=True)
-    if meta_path.exists():
+    if meta_path.exists() and not args.force:
+        meta = json.loads(meta_path.read_text("utf-8"))
+        if not seg_path.is_file():
+            raise ValueError("Thiếu bản máy. Phục hồi cặp segments và meta trước khi làm tiếp.")
+        if meta.get("audio_sha256") and meta["audio_sha256"] != safe_files.digest(audio):
+            raise ValueError("Ghi âm đã đổi. Giữ nguyên bản cũ và dùng tên bài mới.")
+        rows = read_jsonl(seg_path)
+        if meta.get("segment_count", len(rows)) != len(rows):
+            raise ValueError("Số đoạn khác lúc hoàn tất. Hãy đối chiếu bản sao lưu.")
         log("[1/4] Đã có bản phiên âm — bỏ qua (dùng --force để làm lại).")
-        return clean_segments(read_jsonl(seg_path), build_prompt(args)), json.loads(meta_path.read_text("utf-8"))
+        return clean_segments(rows, build_prompt(args)), meta
 
     from faster_whisper import decode_audio
 
+    checkpoint = outdir / f"{stem}.resume.json"
+    identity = safe_files.digest(audio) if audio.is_file() else None
+    if not args.force and seg_path.exists() and checkpoint.exists():
+        if json.loads(checkpoint.read_text("utf-8")).get("audio_sha256") != identity:
+            raise ValueError("Ghi âm khác lần trước, không nối vào bản máy đang dở.")
     model, device = get_model(args)
-    log("      Đọc audio tại máy" if getattr(args, "claude_data", None) == "private" else f"      Đọc audio: {audio.name}")
+    log("      Đọc audio tại máy")
     wav = decode_audio(str(audio), sampling_rate=16000)
     total = len(wav) / 16000.0
     import numpy as np
@@ -258,12 +328,25 @@ def transcribe(audio: Path, outdir: Path, args) -> tuple[list[dict], dict]:
     if getattr(args, "normalize", False):
         wav, gain = normalize_audio(wav)
         log(f"      Đã khuếch đại x{gain:.1f} (--normalize).")
+    levels = None
+    try:                                           # đo trước khi lọc nhấn cao tần, không giữ thêm bản âm thanh trong RAM
+        import integrity
+        levels = integrity.activity(wav)
+    except Exception as e:                         # chỉ là số đo phụ: lỗi ở đây không được làm mất bản phiên âm
+        log(f"      (không đo được âm lượng: {type(e).__name__})")
     if not getattr(args, "no_preemph", False):
         wav = preemphasis(wav)
         log("      Đã lọc nhấn cao tần (tắt bằng --no-preemph).")
 
+    if args.force:                      # chỉ cất bản cũ khi model và âm thanh đã đọc được
+        keep_original(seg_path, meta_path)
+    if identity:
+        safe_files.write_json(checkpoint, {"audio_sha256": identity})
+    close_last_line(seg_path)
     done = read_jsonl(seg_path)
     offset = done[-1]["end"] if done else 0.0
+    if not 0 <= offset <= total + 1:
+        raise ValueError("Mốc tiếp tục nằm ngoài bản ghi, cần kiểm tra bản máy.")
     if offset > 0:
         log(f"      Làm tiếp từ {fmt_ts(offset)} (đã có {len(done)} đoạn).")
     sub = wav[int(offset * 16000):]
@@ -281,8 +364,7 @@ def transcribe(audio: Path, outdir: Path, args) -> tuple[list[dict], dict]:
         kw["vad_filter"] = False
     else:
         kw["vad_filter"] = True
-        kw["vad_parameters"] = {"threshold": getattr(args, "vad_threshold", 0.25),
-                                "min_silence_duration_ms": 1500, "speech_pad_ms": 600}
+        kw["vad_parameters"] = {**VAD, "threshold": getattr(args, "vad_threshold", VAD["threshold"])}
     if not getattr(args, "strict_conf", False):    # giữ cả đoạn "kém tự tin" (hay mất chữ ở lớp học ồn/xa mic)
         kw["no_speech_threshold"] = None
         kw["log_prob_threshold"] = None
@@ -294,24 +376,29 @@ def transcribe(audio: Path, outdir: Path, args) -> tuple[list[dict], dict]:
         pipe = BatchedInferencePipeline(model=model)
         kw["batch_size"] = bs
         kw.pop("condition_on_previous_text", None)
+        if getattr(args, "fine_timestamps", False):
+            kw["without_timestamps"] = False
         log(f"      Chế độ theo lô (batch_size={bs}).")
-        iterator, _info = pipe.transcribe(sub, **kw)
+        iterator, info = pipe.transcribe(sub, **kw)
     else:
-        iterator, _info = model.transcribe(sub, **kw)
+        iterator, info = model.transcribe(sub, **kw)
 
     t0 = time.time()
     with open(seg_path, "a", encoding="utf-8") as f:
         for s in iterator:
-            rec = {"start": round(s.start + offset, 2), "end": round(s.end + offset, 2),
-                   "text": s.text.strip()}
+            rec = segment_record(s, offset)
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f.flush()
             elapsed = max(time.time() - t0, 1e-6)
             speed = (rec["end"] - offset) / elapsed
+            progress.report("transcribe", rec["end"], total)
             log(f"\r      {100 * rec['end'] / max(total, 1):5.1f}%  "
                 f"{fmt_ts(rec['end'])} / {fmt_ts(total)}   tốc độ x{speed:.2f}   ", end="")
+        os.fsync(f.fileno())
     log("")
     all_segs = read_jsonl(seg_path)
+    if identity and safe_files.digest(audio) != identity:
+        raise ValueError("Ghi âm đã thay đổi khi đang xử lý. Chưa đánh dấu hoàn thành.")
     nchars = sum(len(x["text"]) for x in all_segs)
     per_min = nchars / max(total / 60.0, 1e-6)
     log(f"      Mật độ chữ: {per_min:.0f} ký tự/phút ({nchars} ký tự, {len(all_segs)} đoạn).")
@@ -323,8 +410,18 @@ def transcribe(audio: Path, outdir: Path, args) -> tuple[list[dict], dict]:
         "audio": audio.name, "duration": round(total, 1), "model": args.model,
         "device": device, "language": "ru",
         "transcribed_at": datetime.now().isoformat(timespec="seconds"),
+        "settings": {"beam_size": beam, "batch_size": kw.get("batch_size", 0), "vad": kw.get("vad_parameters"),
+                     "preemphasis": not getattr(args, "no_preemph", False), "normalize": bool(getattr(args, "normalize", False)),
+                     "fine_timestamps": kw.get("without_timestamps") is False},
     }
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+    if identity:
+        meta.update(audio_sha256=identity, segment_count=len(all_segs))
+    heard = getattr(info, "duration_after_vad", None)
+    if isinstance(heard, (int, float)):            # phần âm thanh thật sự đưa vào Whisper, tính từ chỗ bắt đầu lần chạy này
+        meta["heard"] = {"from": round(offset, 1), "seconds": round(float(heard), 1)}
+    if levels:
+        integrity.save_levels(seg_path, total, levels)
+    safe_files.write_json(meta_path, meta, indent=2)
     return clean_segments(read_jsonl(seg_path), prompt), meta
 
 
@@ -350,403 +447,12 @@ def make_paragraphs(segs: list[dict], gap: float = 1.8, max_chars: int = 700) ->
 
 def write_transcripts(segs, paras, outdir: Path, stem: str) -> None:
     lines = [f"[{fmt_ts(p['start'])}] {p['text']}" for p in paras]
-    (outdir / f"{stem}.transcript.txt").write_text("\n\n".join(lines) + "\n", "utf-8")
+    safe_files.write_text(outdir / f"{stem}.transcript.txt", "\n\n".join(lines) + "\n")
     srt = []
     for i, s in enumerate(segs, 1):
         srt.append(f"{i}\n{fmt_ts(s['start'], True)} --> {fmt_ts(s['end'], True)}\n{s['text']}\n")
-    (outdir / f"{stem}.srt").write_text("\n".join(srt), "utf-8")
-    (outdir / f"{stem}.transcript.json").write_text(
-        json.dumps(segs, ensure_ascii=False, indent=1), "utf-8")
-
-
-# --------------------------------------------------------------------------- #
-# 2. Từ khóa (offline)
-# --------------------------------------------------------------------------- #
-
-WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9\-]*|[А-Яа-яЁё]+(?:-[А-Яа-яЁё]+)*")
-CHUNK_SPLIT = re.compile(r"[.,;:!?()\[\]«»\"…—–]+|\s-\s")
-PHRASE_RE = re.compile(r"A{0,2}N(?:A?N){0,2}")
-
-STOP_LEMMAS = {
-    "раз", "вопрос", "случай", "вещь", "часть", "образ", "пример", "способ", "смысл",
-    "сторона", "год", "день", "человек", "жизнь", "слово", "дело", "место", "вид", "тип",
-    "число", "идея", "ответ", "урок", "лекция", "занятие", "минута", "секунда", "сегодня",
-    "этот", "такой", "данный", "следующий", "другой", "новый", "большой", "маленький",
-    "целый", "некоторый", "каждый", "любой", "первый", "второй", "третий", "тот", "весь",
-    "свой", "наш", "ваш", "который", "какой", "самый", "нужный", "разный", "различный",
-    "определённый", "известный", "правильный", "общий", "последний", "предыдущий",
-}
-
-
-@dataclass(frozen=True)
-class Tok:
-    surface: str
-    lemma: str
-    code: str            # 'N' danh từ / 'A' tính từ-phân từ
-    case: str | None
-    latin: bool
-    spec: float          # độ "chuyên ngành" 0..1 (từ càng hiếm trong tiếng Nga phổ thông càng cao)
-
-
-@lru_cache(maxsize=1)
-def _morph():
-    import pymorphy3
-    return pymorphy3.MorphAnalyzer()
-
-
-@lru_cache(maxsize=1)
-def _zipf():
-    try:
-        from wordfreq import zipf_frequency
-        return lambda w: zipf_frequency(w, "ru")
-    except Exception:
-        return None
-
-
-def _spec(lemma: str) -> tuple[float, float]:
-    z = _zipf()
-    if z is None:
-        return 0.6, 3.0
-    zf = z(lemma)
-    return min(1.0, max(0.08, (7.0 - zf) / 4.2)), zf
-
-
-_VOTES: Counter = Counter()
-
-
-def _build_votes(segs: list[dict]) -> None:
-    """Từ điển có lemma trùng (vd. «эпюра» / «эпюр»). Mỗi dạng từ trong văn bản bỏ 1 phiếu cho
-    mọi lemma khả dĩ; lemma đúng thường nhận được phiếu từ tất cả các dạng -> thắng."""
-    _VOTES.clear()
-    wc = Counter(w.lower() for s in segs for w in WORD_RE.findall(s["text"])
-                 if not re.match(r"[A-Za-z]", w))
-    for w, c in wc.items():
-        parses = _morph().parse(w)
-        for lem in {q.normal_form for q in parses if q.tag.POS == parses[0].tag.POS}:
-            _VOTES[lem] += c * (2 if lem == w else 1)   # dạng gốc xuất hiện nguyên văn -> cộng thêm
-    analyze.cache_clear()
-
-
-def _best_parse(lw: str):
-    parses = _morph().parse(lw)
-    top = parses[0]
-    same_pos = [q for q in parses if q.tag.POS == top.tag.POS]
-    if len(same_pos) > 1:
-        z = _zipf()
-        return max(same_pos, key=lambda q: (_VOTES.get(q.normal_form, 0),
-                                           z(q.normal_form) if z else 0.0, q.score))
-    return top
-
-
-@lru_cache(maxsize=None)
-def analyze(word: str) -> Tok | None:
-    if re.fullmatch(r"[A-Za-z][A-Za-z0-9\-]*", word):
-        if len(word) < 3:
-            return None
-        return Tok(word, word.upper() if word.isupper() else word.lower(), "N", None, True, 1.0)
-    if word.isupper() and 3 <= len(word) <= 6:           # аббревиатура: МКЭ, ЖБК, СНиП...
-        return Tok(word, word, "N", None, True, 1.0)
-    lw = word.lower()
-    p = _best_parse(lw)
-    pos = p.tag.POS
-    if pos == "NOUN":
-        code = "N"
-    elif pos in ("ADJF", "PRTF"):
-        code = "A"
-    else:
-        return None
-    if any(g in p.tag for g in ("Name", "Surn", "Patr", "Geox")):
-        return None
-    lemma = p.normal_form
-    if lemma in STOP_LEMMAS or len(lemma) < 3:
-        return None
-    spec, zf = _spec(lemma)
-    if code == "A" and zf > 5.6:
-        return None
-    return Tok(lw, lemma, code, p.tag.case, False, spec)
-
-
-def _inflect_adj(lemma: str, gender: str | None) -> str:
-    try:
-        f = _morph().parse(lemma)[0].inflect({"nomn", gender or "masc"})
-        return f.word if f else lemma
-    except Exception:
-        return lemma
-
-
-def _display(surfaces: tuple[str, ...]) -> str:
-    toks = [analyze(w) for w in surfaces]
-    if len(toks) == 1:
-        return toks[0].lemma
-    codes = "".join(t.code for t in toks)
-    k = codes.index("N")
-    head = toks[k]
-    gender = None if head.latin else _morph().parse(head.lemma)[0].tag.gender
-    out = []
-    for i, t in enumerate(toks):
-        if i < k:
-            out.append(_inflect_adj(t.lemma, gender))
-        elif i == k:
-            out.append(head.lemma)
-        else:
-            out.append(t.surface if t.latin else t.surface.lower())
-    return " ".join(out)
-
-
-def read_terms(path: Path) -> list[str]:
-    terms = []
-    for line in path.read_text("utf-8").splitlines():
-        line = line.split("#")[0].split("\t")[0].strip()
-        if line:
-            terms.append(line)
-    return terms
-
-
-def extract_keywords(segs: list[dict], top: int = 30) -> list[dict]:
-    _build_votes(segs)
-    counts: Counter = Counter()
-    first: dict = {}
-    surf: dict = defaultdict(Counter)
-
-    for s in segs:
-        for chunk in CHUNK_SPLIT.split(s["text"]):
-            toks = [analyze(w) for w in WORD_RE.findall(chunk)]
-            L = len(toks)
-            for i in range(L):
-                if toks[i] is None:
-                    continue
-                for n in range(1, 7):
-                    if i + n > L or toks[i + n - 1] is None:
-                        break
-                    seq = toks[i:i + n]
-                    codes = "".join(t.code for t in seq)
-                    if n == 1:
-                        if codes != "N":
-                            continue
-                    else:
-                        if not PHRASE_RE.fullmatch(codes):
-                            continue
-                        nouns = [k for k, c in enumerate(codes) if c == "N"]
-                        ok = True
-                        for k2 in nouns[1:]:      # danh từ sau danh từ đầu phải ở sở hữu cách
-                            if not (seq[k2].case == "gent" or seq[k2].latin):
-                                ok = False
-                            if codes[k2 - 1] == "A" and seq[k2 - 1].case != "gent":
-                                ok = False
-                        if not ok:
-                            continue
-                        if seq[0].latin and seq[0].lemma.islower():
-                            continue
-                    key = tuple(t.lemma for t in seq)
-                    counts[key] += 1
-                    first.setdefault(key, s["start"])
-                    surf[key][tuple(t.surface if t.latin else t.surface.lower() for t in seq)] += 1
-
-    def min_count(key) -> int:
-        if len(key) == 1:
-            return 2 if (key[0].isupper() or re.match(r"[A-Za-z]", key[0])) else 3
-        return 2
-
-    cands = {k: c for k, c in counts.items() if c >= min_count(k)}
-
-    # Bỏ cụm ngắn nếu hầu như luôn nằm trong một cụm dài hơn (vd. "элемент" trong "конечный элемент")
-    sub_max: dict = defaultdict(int)
-    for key, c in cands.items():
-        n = len(key)
-        for a in range(n):
-            for b in range(a + 1, n + 1):
-                if b - a < n:
-                    sub = key[a:b]
-                    if c > sub_max[sub]:
-                        sub_max[sub] = c
-
-    scored = []
-    for key, c in cands.items():
-        if sub_max.get(key, 0) >= 0.6 * c:
-            continue
-        spec = sum(analyze(w).spec for w in surf[key].most_common(1)[0][0]) / len(key)
-        score = c * spec * (1 + 0.35 * (len(key) - 1))
-        scored.append((score, key, c))
-    scored.sort(reverse=True)
-
-    out = []
-    for score, key, c in scored[:top]:
-        best = surf[key].most_common(1)[0][0]
-        out.append({"term": _display(best), "count": c, "first": first[key]})
-    return out
-
-
-def count_glossary(segs: list[dict], terms: list[str]) -> list[dict]:
-    """Đếm số lần các thuật ngữ trong danh sách riêng của bạn xuất hiện (so khớp theo nguyên dạng)."""
-    def lemmas(text: str) -> list[str]:
-        res = []
-        for w in WORD_RE.findall(text):
-            if re.match(r"[A-Za-z]", w):
-                res.append(w.lower())
-            else:
-                res.append(_best_parse(w.lower()).normal_form)
-        return res
-
-    seg_lem = [(s["start"], " " + " ".join(lemmas(s["text"])) + " ") for s in segs]
-    rows = []
-    for t in terms:
-        needle = " " + " ".join(lemmas(t)) + " "
-        cnt, first = 0, None
-        for start, text in seg_lem:
-            c = text.count(needle)
-            if c:
-                cnt += c
-                first = start if first is None else first
-        rows.append({"term": t, "count": cnt, "first": first})
-    return rows
-
-
-# --------------------------------------------------------------------------- #
-# 2b. Sửa thuật ngữ theo danh sách của bạn (data\glossary\<môn>.txt)
-# --------------------------------------------------------------------------- #
-#
-# Mỗi dòng của file glossary là MỘT trong hai loại:
-#   Лагранж                      thuật ngữ ĐÚNG -> từ lạ (không có trong từ điển) mà gần giống
-#                                một dạng biến cách của nó sẽ được sửa tự động (vd. огранжа -> Лагранжа)
-#   вагонн* => погонн*           sửa CỐ ĐỊNH, luôn áp dụng; dấu * = giữ nguyên đuôi biến cách
-#   Берну Лейлера => Бернулли–Эйлера   (sửa cụm nhiều từ: viết nguyên cụm, không dùng *)
-# Dòng bắt đầu bằng # là ghi chú. File _chung.txt áp dụng cho mọi môn.
-# Bản phiên âm GỐC (.segments.jsonl) không bị sửa; mọi chỗ đã sửa được ghi vào <bài>.corrections.tsv.
-
-CYR_WORD_RE = re.compile(r"[А-Яа-яЁё]+")
-
-
-@dataclass
-class Glossary:
-    fixes: list            # [(regex, replacement-function)]
-    forms: dict            # dạng viết thường -> dạng hiển thị (đủ các biến cách)
-    sig: str = ""          # chữ ký file (kích thước + thời gian sửa) để biết khi nào cần làm lại chỉ mục
-
-    def __bool__(self) -> bool:
-        return bool(self.fixes or self.forms)
-
-
-def glossary_files(data_dir: Path | None, subject_folder: str) -> list[Path]:
-    if not data_dir:
-        return []
-    gdir = data_dir / "glossary"
-    out = [gdir / "_chung.txt"]
-    if subject_folder:
-        out.append(gdir / f"{subject_folder}.txt")
-    return [p for p in out if p.is_file()]
-
-
-def _fix_rule(wrong: str, right: str):
-    """'вагонн* => погонн*' (giữ đuôi) hoặc 'cụm sai => cụm đúng' (khớp nguyên từ, không phân biệt hoa thường)."""
-    w, r = wrong.strip(), right.strip()
-    if w.endswith("*"):
-        stem, rstem = w[:-1], r.rstrip("*")
-        rx = re.compile(rf"(?<![А-Яа-яЁёA-Za-z]){re.escape(stem)}([А-Яа-яЁё]*)", re.IGNORECASE)
-
-        def rep(m, rstem=rstem, stem=stem):
-            head = rstem
-            if m.group(0)[:1].isupper() and rstem[:1].islower():
-                head = rstem[:1].upper() + rstem[1:]
-            return head + m.group(1)
-    else:
-        rx = re.compile(rf"(?<![А-Яа-яЁёA-Za-z]){re.escape(w)}(?![А-Яа-яЁёA-Za-z])", re.IGNORECASE)
-
-        def rep(m, r=r):
-            if m.group(0)[:1].isupper() and r[:1].islower():
-                return r[:1].upper() + r[1:]
-            return r
-    return rx, rep
-
-
-@lru_cache(maxsize=16)
-def _load_glossary_cached(key: tuple) -> Glossary:
-    fixes, forms = [], {}
-    for path_s, _sig in key:
-        for line in Path(path_s).read_text("utf-8-sig").splitlines():
-            line = line.split("#")[0].strip()
-            if not line:
-                continue
-            if "=>" in line:
-                wrong, right = line.split("=>", 1)
-                if wrong.strip() and right.strip():
-                    fixes.append(_fix_rule(wrong, right))
-                continue
-            for word in CYR_WORD_RE.findall(line):          # mỗi từ trong thuật ngữ + mọi dạng biến cách
-                if len(word) < 4:
-                    continue
-                proper = word[:1].isupper()
-                variants = {word.lower()}
-                try:
-                    for p in _morph().parse(word.lower())[:2]:
-                        variants.update(f.word for f in p.lexeme if "V-" not in str(f.tag))  # bỏ dạng cổ: балкою
-                except Exception:
-                    pass
-                for v in variants:
-                    v = v.replace("ё", "е")
-                    forms.setdefault(v, v[:1].upper() + v[1:] if proper else v)
-    sig = ";".join(s for _, s in key)
-    return Glossary(fixes=fixes, forms=forms, sig=sig)
-
-
-def load_glossary(data_dir: Path | None, subject_folder: str) -> Glossary:
-    files = glossary_files(data_dir, subject_folder)
-    key = tuple((str(p), f"{p.stat().st_size}-{int(p.stat().st_mtime)}") for p in files)
-    return _load_glossary_cached(key) if key else Glossary([], {}, "")
-
-
-def _known_word(w: str) -> bool:
-    try:
-        return bool(_morph().word_is_known(w))
-    except Exception:
-        return False
-
-
-def apply_glossary(segs: list[dict], gl: Glossary) -> tuple[list[dict], list[tuple]]:
-    """Trả về (đoạn đã sửa, danh sách thay đổi [(giây, trước, sau, cách)]). Không sửa tại chỗ."""
-    if not gl:
-        return segs, []
-    import difflib
-    keys = list(gl.forms)
-    by_len: dict[int, list[str]] = defaultdict(list)
-    for k in keys:
-        by_len[len(k)].append(k)
-    cache: dict[str, str | None] = {}
-
-    def fuzzy(word: str) -> str | None:
-        lw = word.lower().replace("ё", "е")
-        if lw in cache:
-            return cache[lw]
-        best = None
-        if len(lw) >= 5 and lw not in gl.forms and not _known_word(lw):
-            pool = [k for n in range(len(lw) - 2, len(lw) + 3) for k in by_len.get(n, ())]
-            m = difflib.get_close_matches(lw, pool, n=1, cutoff=0.8)
-            if m:
-                best = gl.forms[m[0]]
-                if word[:1].isupper() and best[:1].islower():
-                    best = best[:1].upper() + best[1:]
-        cache[lw] = best
-        return best
-
-    out, changes = [], []
-    for s in segs:
-        text = s["text"]
-        for rx, rep in gl.fixes:
-            new = rx.sub(rep, text)
-            if new != text:
-                for m in rx.finditer(text):
-                    changes.append((s["start"], m.group(0), rep(m), "cố định"))
-                text = new
-        if gl.forms:
-            def sub_word(m):
-                w = m.group(0)
-                fix = fuzzy(w)
-                if fix and fix.lower() != w.lower():
-                    changes.append((s["start"], w, fix, "gần giống"))
-                    return fix
-                return w
-            text = CYR_WORD_RE.sub(sub_word, text)
-        out.append({**s, "text": text})
-    return out, changes
+    safe_files.write_text(outdir / f"{stem}.srt", "\n".join(srt))
+    safe_files.write_json(outdir / f"{stem}.transcript.json", segs)
 
 
 def write_corrections(changes: list[tuple], path: Path) -> None:
@@ -760,10 +466,21 @@ def write_corrections(changes: list[tuple], path: Path) -> None:
 
 def load_segments(seg_path: Path, data_dir: Path | None = None, subject_folder: str = "",
                   prompt: str | None = None) -> list[dict]:
-    """Đọc .segments.jsonl -> lọc ảo giác -> sửa thuật ngữ theo glossary của môn (nếu có)."""
-    segs = clean_segments(read_jsonl(seg_path), prompt)
+    """Đọc .segments.jsonl -> lọc ảo giác -> sửa thuật ngữ theo glossary của môn (nếu có) -> bản sửa của người học."""
+    raw = read_jsonl(seg_path)
+    segs = clean_segments(raw, prompt)
     gl = load_glossary(data_dir, subject_folder)
-    return apply_glossary(segs, gl)[0] if gl else segs
+    return with_review(apply_glossary(segs, gl)[0] if gl else segs, raw, seg_path)
+
+
+def with_review(segs: list[dict], raw: list[dict], seg_path: Path) -> list[dict]:
+    import review
+    try:
+        items = review.patches(seg_path)
+        return review.apply(segs, raw, items) if items else segs
+    except (OSError, ValueError, KeyError, TypeError):   # tab Đọc lại bài giảng báo lỗi này; ở đây dùng bản máy
+        log("      ! Không đọc được bản sửa của người học, tạm dùng bản máy.")
+        return segs
 
 
 # --------------------------------------------------------------------------- #
@@ -935,24 +652,53 @@ def make_chunks(paras: list[dict], max_sec: float, max_chars: int) -> list[dict]
     return chunks
 
 
-def summarize(paras: list[dict], llm: LLM, args, cache: Path) -> dict:
-    if cache.exists() and not args.force:
-        data = json.loads(cache.read_text("utf-8"))
-        if data.get("overview") is not None and data.get("lang") == args.lang:
-            log("[3/4] Đã có bản tóm tắt — bỏ qua (dùng --force để làm lại).")
-            return data
-    else:
-        data = {}
+def summary_source(seg: Path, gl) -> str:
+    import review
+    inputs = (safe_files.digest(seg), gl.sig if gl else "", review.signature(seg))
+    return hashlib.sha256("|".join(inputs).encode()).hexdigest()
 
+
+def summary_current(seg: Path, data: Path, subject: str, saved: dict) -> bool:
+    """Tệp cũ thiếu chữ ký: chỉ loại khi có dấu hiệu đã thay đổi."""
+    import review
+    patch = review.patch_path(seg)
+    summary = seg.with_name(seg.name.removesuffix(".segments.jsonl") + ".summary.json")
+    sources = [seg, patch, summary, *glossary_files(data, subject)]
+    if any(not src.resolve().is_relative_to(data.resolve()) for src in sources):
+        return False
+    if saved.get("source_sha256"):
+        return saved["source_sha256"] == summary_source(seg, load_glossary(data, subject))
+    stamp = summary.stat().st_mtime_ns
+    return not patch.exists() and not any(src.stat().st_mtime_ns > stamp for src in sources if src.is_file())
+
+
+def summarize(paras: list[dict], llm: LLM, args, cache: Path, *, source: str = "") -> dict:
     subject = args.subject or "a university lecture on civil engineering / structural mechanics"
     chunks = make_chunks(paras, args.chunk_min * 60, args.chunk_chars)
-    done = data.get("sections", []) if data.get("lang") == args.lang else []
+    # So đúng nội dung đã chia đoạn, câu lệnh và cấu hình. Không dùng mốc giờ làm khóa.
+    inputs = (chunks, subject, args.lang, LANG_RULE[args.lang], llm.kind, llm.model,
+              MAP_PROMPT.template, REDUCE_PROMPT.template, os.getenv("LECTURE_TOOL_NUM_CTX", "8192"))
+    signature = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    partial = cache.with_name(cache.name + ".partial")
+    done = []
+    if not args.force:
+        if cache.exists():
+            data = json.loads(cache.read_text("utf-8"))
+            if (data.get("input_sha256") == signature and data.get("overview") is not None
+                    and (not source or source == data.get("source_sha256"))):
+                log("[3/4] Đã có bản tóm tắt khớp nguồn.")
+                return data
+        if partial.exists():
+            saved = json.loads(partial.read_text("utf-8"))
+            if saved.get("input_sha256") == signature:
+                done = saved["sections"]
     sections = []
     log(f"[3/4] Tóm tắt bằng {llm.kind} ({llm.model}) — {len(chunks)} phần.")
     for i, ch in enumerate(chunks):
         if i < len(done) and abs(done[i]["start"] - ch["start"]) < 1:
             sections.append(done[i])
             continue
+        progress.report("summary", i + 1, len(chunks))
         log(f"      phần {i + 1}/{len(chunks)}  [{fmt_ts(ch['start'])}–{fmt_ts(ch['end'])}]")
         t0 = time.time()
         prompt = MAP_PROMPT.safe_substitute(
@@ -972,8 +718,7 @@ def summarize(paras: list[dict], llm: LLM, args, cache: Path) -> dict:
             d = {"title": f"Phần {i + 1}", "points": [raw.strip()[:1500]], "terms": [], "admin": ""}
         d.update(start=ch["start"], end=ch["end"])
         sections.append(d)
-        cache.write_text(json.dumps({"lang": args.lang, "sections": sections},
-                                    ensure_ascii=False, indent=1), "utf-8")
+        safe_files.write_json(partial, {"input_sha256": signature, "sections": sections})
 
     notes = "\n\n".join(
         f"## {s.get('title', '')} [{fmt_ts(s['start'])}–{fmt_ts(s['end'])}]\n" +
@@ -988,7 +733,17 @@ def summarize(paras: list[dict], llm: LLM, args, cache: Path) -> dict:
     result = {"lang": args.lang, "sections": sections,
               "overview": r.get("overview", ""), "takeaways": r.get("takeaways", []),
               "review_questions": r.get("review_questions", [])}
-    cache.write_text(json.dumps(result, ensure_ascii=False, indent=1), "utf-8")
+    result["input_sha256"] = signature
+    if source:
+        result["source_sha256"] = source
+    if cache.exists():
+        safe_files.preserve(cache)
+    safe_files.write_json(cache, result)
+    # Chỉ dọn checkpoint vừa hoàn tất. Lỗi khóa tệp không làm mất kết quả.
+    try:
+        partial.unlink(missing_ok=True)
+    except OSError:
+        pass
     return result
 
 
@@ -1062,7 +817,7 @@ def write_report(outdir: Path, stem: str, meta: dict, kws: list[dict], summ: dic
             L += [f"## {h['q']}", ""] + [f"{i}. {q}" for i, q in enumerate(summ["review_questions"], 1)] + [""]
 
     path = outdir / f"{stem}.report.md"
-    path.write_text("\n".join(L), "utf-8")
+    safe_files.write_text(path, "\n".join(L))
     return path
 
 
@@ -1162,7 +917,7 @@ def process(audio: Path, args) -> None:
         args = argparse.Namespace(**{**vars(args), "subject": subject_name(folder, root.parent if root else None)})
     outdir.mkdir(parents=True, exist_ok=True)
     stem = audio.stem
-    log(f"\n=== {audio.name}  ->  {outdir}")
+    log("\n=== Xử lý một bài giảng")
 
     segs, meta = transcribe(audio, outdir, args)
     if not segs:
@@ -1171,13 +926,18 @@ def process(audio: Path, args) -> None:
     if "recorded_at" not in meta:                  # giờ bắt đầu ghi âm (để ghép ảnh chụp bảng)
         rec = audio_recorded_at(audio)
         meta["recorded_at"] = rec.isoformat() if rec else None
-        (outdir / f"{stem}.meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
+        safe_files.write_json(outdir / f"{stem}.meta.json", meta, indent=2)
     root = None if external else lectures_root(audio)
     gl = None if external else load_glossary(root.parent if root else None, folder)
     if gl:
         segs, changes = apply_glossary(segs, gl)
         write_corrections(changes, outdir / f"{stem}.corrections.tsv")
-        log(f"      Sửa thuật ngữ theo glossary: {len(changes)} chỗ (xem {stem}.corrections.tsv).")
+        log(f"      Sửa thuật ngữ theo glossary: {len(changes)} chỗ (xem tệp .corrections.tsv của bài).")
+    source = ""
+    if not external:
+        seg_path = outdir / f"{stem}.segments.jsonl"
+        source = summary_source(seg_path, gl)
+        segs = with_review(segs, read_jsonl(seg_path), seg_path)
     paras = make_paragraphs(segs)
     write_transcripts(segs, paras, outdir, stem)
     log(f"[2/4] Từ khóa ({len(segs)} đoạn, {sum(len(s['text']) for s in segs)} ký tự)...")
@@ -1190,22 +950,32 @@ def process(audio: Path, args) -> None:
         _MODEL_CACHE.clear()            # nhả ~3 GB VRAM của Whisper để Qwen chạy trọn trên GPU
         import gc
         gc.collect()
+    summary_failed = False
     if llm:
         try:
-            summ = summarize(paras, llm, args, outdir / f"{stem}.summary.json")
+            summ = summarize(paras, llm, args, outdir / f"{stem}.summary.json", source=source)
         except Exception as e:
             if external:
                 raise SystemExit("Claude đã dừng. Giữ kết quả cục bộ, không tự gửi lại.") from None
-            log(f"[!] Bước tóm tắt lỗi: {e}\n    Phiên âm + từ khóa vẫn được lưu; chạy lại để làm tiếp.")
+            log(f"[!] Bước tóm tắt lỗi: {type(e).__name__}\n    Phiên âm + từ khóa vẫn được lưu; chạy lại để làm tiếp.")
+            summary_failed = True
+    report_exists = (outdir / f"{stem}.report.md").exists()
+    if report_exists and llm is None and args.llm == "auto":
+        log("      Giữ báo cáo cũ vì chưa có Ollama để tóm tắt lại.")
+        return
+    if summary_failed and report_exists:
+        raise RuntimeError("Không tạo được tóm tắt. Giữ nguyên báo cáo cũ.")
     log("[4/4] Viết báo cáo...")
     rpt = write_report(outdir, stem, meta, kws, summ, gloss, args.lang)
-    log(f"Xong: {rpt}")
+    if summary_failed:
+        raise RuntimeError("Báo cáo mới chỉ có phiên âm và từ khóa, thiếu tóm tắt.")
+    log("Xong. Báo cáo nằm trong thư mục kết quả của bài.")
     if folder and root:                 # gợi ý từ Whisper nghe sai -> data\glossary\<môn>.goi_y.txt
         try:
             import terms
             terms.suggest(root.parent, folder)
         except Exception as e:
-            log(f"(không lập được gợi ý thuật ngữ: {type(e).__name__}: {e})")
+            log(f"(không lập được gợi ý thuật ngữ: {type(e).__name__})")
 
 
 def main() -> None:
@@ -1230,6 +1000,8 @@ def main() -> None:
     ap.add_argument("--keep-low-conf", action="store_true", help=argparse.SUPPRESS)  # giữ tương thích, nay là mặc định
     ap.add_argument("--batch-size", type=int, default=8,
                     help="phiên âm theo lô (mặc định 8, ít mất chữ hơn). 0 = chế độ tuần tự cũ")
+    ap.add_argument("--fine-timestamps", action="store_true",
+                    help="mốc giờ chi tiết hơn trong mỗi đoạn 30 giây (thử nghiệm, chưa đo độ chính xác)")
     ap.add_argument("--threads", type=int, default=0, help="số luồng CPU (0 = tự động)")
     ap.add_argument("--model-dir", default=os.environ.get("LECTURE_TOOL_MODEL_DIR"),
                     help="thư mục lưu model Whisper (mặc định: biến LECTURE_TOOL_MODEL_DIR)")
@@ -1287,7 +1059,9 @@ def main() -> None:
         process(source, args)
         return
     files: list[Path] = []
+    failed = False
     for a in args.audio:
+        before = len(files)
         p = Path(a)
         if p.is_dir():                       # cả thư mục (kể cả thư mục con theo môn)
             files += sorted(x for x in p.rglob("*") if x.is_file() and x.suffix.lower() in exts)
@@ -1295,8 +1069,9 @@ def main() -> None:
             files += sorted(x for x in Path(p.parent).glob(p.name) if x.suffix.lower() in exts)
         elif p.exists():
             files.append(p)
-        else:
-            log(f"Không tìm thấy file: {a}")
+        if len(files) == before:
+            failed = True
+            log("Không tìm thấy tệp đầu vào.")
     if len(files) > 1:
         log(f"Tìm thấy {len(files)} file — bài nào đã xong sẽ được bỏ qua.")
     for i, p in enumerate(files, 1):
@@ -1307,7 +1082,10 @@ def main() -> None:
         except KeyboardInterrupt:
             raise
         except Exception as e:               # một bài lỗi không làm dừng cả loạt
-            log(f"[!] Lỗi khi xử lý {p.name}: {type(e).__name__}: {e}")
+            failed = True
+            log(f"[!] Lỗi khi xử lý bài {i}/{len(files)}: {type(e).__name__}")
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
