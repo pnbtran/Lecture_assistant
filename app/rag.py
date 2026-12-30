@@ -19,15 +19,16 @@ và từ khoá — BM25), ghép kết quả, rồi Qwen trả lời CHỈ dựa 
 from __future__ import annotations
 
 import offline
+import progress
 
 import argparse
 import hashlib
 import json
-import math
 import os
 import re
 import sys
 import time
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -39,6 +40,15 @@ for _st in (sys.stdout, sys.stderr):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lecture_tool as lt  # noqa: E402
+import pdf_text  # noqa: E402
+import quantities  # noqa: E402
+import review  # noqa: E402
+
+from citations import (
+    CITE_RE, CONCLUSION_RE, NOT_FOUND_RE, SENT_SPLIT, TASKLINE_RE, VERIFY_PROMPT,
+    _qtoks, check_citations, normalize_citations, quote_found, split_claims,
+)
+from lexical import BM25, TOKENIZER_VERSION, query_pairs, tokenize
 
 INDEX_VERSION = 1
 EMBED_QUERY_ON_CPU = os.environ.get("RAG_EMBED_CPU", "1") != "0"   # nhúng câu hỏi bằng CPU: không đẩy Qwen khỏi GPU
@@ -336,7 +346,7 @@ def chunks_from_pdf(path: Path) -> tuple[list[dict], int]:
     res, empty = [], 0
     for i, page in enumerate(pages, 1):
         try:
-            text = page.extract_text() or ""
+            text = pdf_text.page_text(page)
         except Exception:
             text = ""
         text = re.sub(r"-\n(\w)", r"\1", text)           # nối từ bị ngắt dòng bằng gạch nối
@@ -419,8 +429,46 @@ def subject_of(file_key: str) -> str:
     return parts[1] if len(parts) >= 3 else ""
 
 
+def _plain(name: str) -> str:
+    return unicodedata.normalize("NFC", name).replace("\\", "/").strip().casefold()
+
+
+def excluded_names(data: Path) -> set[str]:
+    """data\\exclude.txt: mỗi dòng một tên bài / tên tệp (hoặc "<môn>/<tên>") bỏ khỏi chỉ mục. Dòng đầu bằng # là
+    ghi chú. KHÔNG xoá tệp nào. Tệp có mà không đọc được -> báo lỗi, không âm thầm dùng lại bài đã loại."""
+    p = data / "exclude.txt"
+    if not p.exists():
+        return set()
+    try:
+        lines = p.read_text("utf-8-sig").splitlines()
+    except (OSError, UnicodeDecodeError):
+        raise ExcludeError("Không đọc được data\\exclude.txt. Lưu lại tệp dạng UTF-8 rồi thử lại.") from None
+    return {_plain(x) for x in lines if x.strip() and not x.lstrip().startswith("#")}
+
+
+class ExcludeError(ValueError):
+    pass
+
+
+def matched_exclusion(names: set[str], file_key: str) -> set[str]:
+    """Các dòng của exclude.txt khớp tệp này. Bài giảng khớp theo tên bài (kéo theo tóm tắt, ảnh bảng của bài)."""
+    parts = file_key.replace("\\", "/").split("/")
+    name = parts[-1]
+    if parts[0] == "lecture_out":
+        name = re.sub(r"\.(segments\.jsonl|summary\.json|boards\.json)$", "", name)
+    return names & {_plain(name), _plain(f"{subject_of(file_key)}/{name}")}
+
+
 def discover(data: Path) -> list[tuple[Path, str]]:
     """Liệt kê mọi tài liệu cần đưa vào chỉ mục: (đường dẫn, loại)."""
+    names = excluded_names(data)
+    found = _discover_all(data)
+    if not names:
+        return found
+    return [(p, kind) for p, kind in found if not matched_exclusion(names, str(p.relative_to(data)))]
+
+
+def _discover_all(data: Path) -> list[tuple[Path, str]]:
     found: list[tuple[Path, str]] = []
     lo = data / "lecture_out"
     if lo.is_dir():
@@ -431,7 +479,13 @@ def discover(data: Path) -> list[tuple[Path, str]]:
                 found.append((p, "lecture"))
                 sp = p.with_name(p.name.replace(".segments.jsonl", ".summary.json"))
                 if sp.exists():
-                    found.append((sp, "summary"))
+                    checked_source(data, sp.relative_to(data))
+                    try:
+                        saved = json.loads(sp.read_text("utf-8"))
+                        if isinstance(saved, dict) and lt.summary_current(p, data, subject_of(str(p.relative_to(data))), saved):
+                            found.append((sp, "summary"))
+                    except (OSError, ValueError):
+                        log("Bỏ qua tóm tắt không đọc được, giữ lời giảng gốc.")
                 bp = p.with_name(p.name.replace(".segments.jsonl", ".boards.json"))
                 if bp.exists():
                     found.append((bp, "board"))
@@ -520,10 +574,7 @@ def _finish_index_commit(idx: Path) -> None:
 def load_index(idx: Path):
     import numpy as np
     if (idx / INDEX_COMMIT).exists():
-        try:
-            _finish_index_commit(idx)
-        except OSError:
-            pass
+        _finish_index_commit(idx)  # khóa tệp: dừng đọc, giữ marker để thử lại
     man_p, ch_p, emb_p = idx / "manifest.json", idx / "chunks.jsonl", idx / "emb.npy"
     if not (man_p.exists() and ch_p.exists() and emb_p.exists()):
         return None
@@ -534,6 +585,8 @@ def load_index(idx: Path):
     if any(c.get("src") == "thesis" or c.get("thesis_data") for c in chunks):
         raise PermissionError("Chỉ mục khác dự án")
     emb = np.load(emb_p, allow_pickle=False)
+    if (idx / INDEX_COMMIT).exists() or json.loads(man_p.read_text("utf-8")) != man:
+        raise OSError("Chỉ mục đang cập nhật, vui lòng thử lại.")
     if len(chunks) != len(emb):
         return None
     return man, chunks, emb
@@ -546,6 +599,8 @@ def cmd_index(args) -> None:
     previous = idx / "manifest.json"
     if previous.exists() and json.loads(previous.read_text("utf-8")).get("project") != "lecture":
         raise PermissionError("Không ghi đè chỉ mục cũ hoặc khác dự án")
+    if (idx / INDEX_COMMIT).exists():
+        _finish_index_commit(idx)  # kể cả --rebuild, không ghi lên bộ tạm đang phục hồi
     check_ollama()
     old = None if args.rebuild else load_index(idx)
     if old and old[0].get("embed_model") not in (None, EMBED_MODEL):
@@ -558,6 +613,12 @@ def cmd_index(args) -> None:
             old_by_file.setdefault(c["file"], []).append(i)
 
     found = discover(data)
+    names = excluded_names(data)
+    if names:
+        gone = [matched_exclusion(names, str(p.relative_to(data))) for p, _ in _discover_all(data)]
+        used = set().union(*gone) if gone else set()
+        log(f"Bỏ khỏi chỉ mục theo exclude.txt: {sum(map(bool, gone))} tệp (không xoá tệp nào)"
+            + (f"  (!) {len(names - used)} dòng không khớp tài liệu nào" if names - used else ""))
     if not found:
         sys.exit(f"Không tìm thấy tài liệu nào trong {data} (lecture_out, papers, notes).")
     chunks, embs, files, todo = [], [], {}, []
@@ -571,6 +632,11 @@ def cmd_index(args) -> None:
             gl = lt.load_glossary(data, subject_of(key))
             if gl:
                 sig += "|g" + hashlib.sha1(gl.sig.encode()).hexdigest()[:8]
+            edited = review.signature(p)         # người học sửa lời giảng -> làm lại chỉ mục của bài đó
+            if edited:
+                sig += "|r" + edited
+        if kind == "pdf":                        # cách đọc PDF đổi -> đọc lại tệp
+            sig += f"|p{pdf_text.VERSION}"
         files[key] = {"sig": sig, "kind": kind}
         if old and old_files.get(key, {}).get("sig") == sig:          # không đổi (kể cả file 0 đoạn)
             for i in old_by_file.get(key, []):
@@ -582,8 +648,9 @@ def cmd_index(args) -> None:
     log(f"Tài liệu: {len(found)}  |  giữ nguyên: {len(found) - len(todo)}  |  cần xử lý: {len(todo)}")
     warn_duplicates(data, [p for p, k in found if k == "lecture"])
     for n, (p, kind, key) in enumerate(todo, 1):
+        progress.report("index", n, len(todo))
         new, warn = make_chunks_for(p, kind, data, subject_of(key))
-        log(f"  [{n}/{len(todo)}] {key}  ->  {len(new)} đoạn" + (f"   (!) {warn}" if warn else ""))
+        log(f"  [{n}/{len(todo)}] {kind}: {len(new)} đoạn" + (" (!) cần kiểm tra nguồn" if warn else ""))
         if not new:
             continue
         vecs = []
@@ -634,7 +701,7 @@ def warn_duplicates(data: Path, seg_files: list[Path]) -> None:
         key = hashlib.sha1(first.encode("utf-8")).hexdigest()
         if key in seen:
             log(f"  (!) Hai bài có vẻ TRÙNG NHAU: «{seen[key].parent.name}» và «{p.parent.name}». "
-                f"Xoá bớt một bản (cả audio lẫn thư mục kết quả) để nguồn không bị lặp.")
+                f"Thêm tên một bản vào data\\exclude.txt để nguồn không bị lặp (không cần xoá tệp).")
         else:
             seen[key] = p
 
@@ -647,107 +714,36 @@ def passage_text(c: dict) -> str:
 # --------------------------------------------------------------------------- #
 # 3. Tìm kiếm: nghĩa (bge-m3) + từ khoá (BM25), ghép bằng Reciprocal Rank Fusion
 # --------------------------------------------------------------------------- #
-
-TOKEN_RE = re.compile(r"\d{1,4}(?:\.\d{1,4}){1,4}(?!\d)|[A-Za-zÀ-ɏḀ-ỿ0-9]+|[А-Яа-яЁё]+")   # giới hạn độ dài số mục (phòng xa theo cảnh báo CodeQL #6)
-TOKENIZER_VERSION = 2          # 2: giữ số mục kiểu "3.7" làm một từ khoá
-
-
-def _norm_tok(w: str) -> str:
-    w = w.lower().replace("ё", "е")
-    if re.match(r"[а-я]", w):
-        try:
-            p = lt._morph().parse(w)
-            if p:
-                return p[0].normal_form.replace("ё", "е")
-        except Exception:
-            pass
-        return w[:6] if len(w) > 6 else w            # dự phòng: cắt gốc thô
-    return w
-
-
-def tokenize(text: str) -> list[str]:
-    return [_norm_tok(w) for w in TOKEN_RE.findall(text) if len(w) > 1 or w.isdigit()]
-
-
-PAIR_STOP = {"для", "как", "что", "это", "при", "или", "его", "так", "все", "весь", "этот", "который", "такой",
-             "быть", "мочь", "свой", "она", "они", "оно", "наш", "ваш", "тот", "там", "тут", "где", "когда"}
-
-
-def query_pairs(queries: list[str]) -> set:
-    """Cặp từ liền nhau trong các câu hỏi tiếng Nga (sau khi dịch) — dùng để ưu tiên đoạn khớp đúng cụm."""
-    out = set()
-    for q in queries:
-        toks = [t for t in tokenize(q) if re.match(r"[а-я]", t)]
-        for a, b in zip(toks, toks[1:]):
-            if len(a) >= 3 and len(b) >= 3 and a not in PAIR_STOP and b not in PAIR_STOP and a != b:
-                out.add((a, b))
-    return out
-
-
-class BM25:
-    def __init__(self, docs: list[list[str]], k1: float = 1.4, b: float = 0.75):
-        self.k1, self.b = k1, b
-        self.tf = [Counter(d) for d in docs]
-        self.len = [len(d) for d in docs]
-        self.avg = sum(self.len) / max(len(docs), 1)
-        df = Counter()
-        for d in self.tf:
-            df.update(d.keys())
-        n = len(docs)
-        self.idf = {t: math.log(1 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()}
-        # cặp từ liền nhau (cho phép xen 1 từ) để khớp CỤM thuật ngữ: «матрица масс» khác «матрица жёсткости»
-        self.pairs = [set(zip(d, d[1:])) | set(zip(d, d[2:])) for d in docs]
-
-    def phrase_scores(self, q_pairs: set) -> list[float]:
-        """Điểm cho đoạn chứa đúng cụm từ của câu hỏi; cụm càng hiếm trong chỉ mục càng nặng ký."""
-        n = len(self.pairs)
-        w = {}
-        for pr in q_pairs:
-            df = sum(1 for ps in self.pairs if pr in ps)
-            if df:
-                w[pr] = math.log(1 + (n - df + 0.5) / (df + 0.5))
-        if not w:
-            return [0.0] * n
-        return [sum(v for pr, v in w.items() if pr in ps) for ps in self.pairs]
-
-    def scores(self, q: list[str]) -> list[float]:
-        out = []
-        for tf, ln in zip(self.tf, self.len):
-            s = 0.0
-            for t in q:
-                f = tf.get(t)
-                if f:
-                    s += self.idf[t] * f * (self.k1 + 1) / (f + self.k1 * (1 - self.b + self.b * ln / self.avg))
-            out.append(s)
-        return out
-
-
-_BM25_CACHE: dict[str, BM25] = {}
+_BM25_CACHE: dict[str, tuple] = {}
 
 
 def get_bm25(idx: Path, chunks: list[dict]) -> BM25:
-    # Khoá gồm cả danh sách id đoạn: chỉ mục được làm lại từ nơi khác (vd rag.py index trong PowerShell
-    # khi web đang mở) thì BM25 cũ tự bị bỏ, không còn lệch số đoạn -> lỗi "operands could not be broadcast".
-    key = str(idx) + "|" + hashlib.sha1("|".join(str(c.get("id")) for c in chunks).encode()).hexdigest()
-    if key not in _BM25_CACHE:
-        for k in [k for k in _BM25_CACHE if k.startswith(str(idx) + "|")]:
-            del _BM25_CACHE[k]
-        cache = idx / "bm25_tokens.json"
-        toks = None
-        if cache.exists():
-            try:
-                d = json.loads(cache.read_text("utf-8"))
-                if d.get("n") == len(chunks) and d.get("v") == TOKENIZER_VERSION \
-                        and d.get("ids") == [c.get("id") for c in chunks]:
-                    toks = d["toks"]
-            except Exception:
-                toks = None
-        if toks is None:
-            toks = [tokenize(passage_text(c)) for c in chunks]
-            cache.write_text(json.dumps({"n": len(chunks), "v": TOKENIZER_VERSION, "ids": [c.get("id") for c in chunks],
-                                        "toks": toks}, ensure_ascii=False), "utf-8")
-        _BM25_CACHE[key] = BM25(toks)
-    return _BM25_CACHE[key]
+    """ID cũ chỉ dùng 200 ký tự đầu. So đúng tên, toàn văn và thứ tự đoạn."""
+    key = tuple((c["doc"], c["text"]) for c in chunks)
+    hit = _BM25_CACHE.get(str(idx))
+    if hit and hit[0] == key and hit[1] == TOKENIZER_VERSION:
+        return hit[2]
+
+    cache = idx / "bm25_tokens.json"
+    digest = hashlib.sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest()
+    try:
+        d = json.loads(cache.read_text("utf-8"))
+        toks = d["toks"]
+        valid = (d.get("v") == TOKENIZER_VERSION and d.get("content") == digest
+                 and isinstance(toks, list) and len(toks) == len(chunks)
+                 and all(isinstance(row, list) and all(isinstance(x, str) for x in row) for row in toks))
+    except (OSError, ValueError, KeyError, TypeError):
+        valid = False
+    if not valid:
+        toks = [tokenize(passage_text(c)) for c in chunks]
+        try:
+            from safe_files import write_json
+            write_json(cache, {"v": TOKENIZER_VERSION, "content": digest, "toks": toks}, indent=None)
+        except OSError:
+            pass  # bộ đệm là tùy chọn, vẫn dùng được bản trong RAM
+    model = BM25(toks)
+    _BM25_CACHE[str(idx)] = (key, TOKENIZER_VERSION, model)
+    return model
 
 
 REWRITE_PROMPT = """\
@@ -787,6 +783,9 @@ _INDEX_CACHE: dict[str, tuple] = {}
 
 def load_index_cached(idx: Path):
     """Đọc chỉ mục một lần rồi giữ trong bộ nhớ (đọc lại khi manifest.json thay đổi)."""
+    if (idx / INDEX_COMMIT).exists():
+        _INDEX_CACHE.pop(str(idx), None)
+        _finish_index_commit(idx)
     man_p = idx / "manifest.json"
     try:
         sig = file_sig(man_p)
@@ -799,6 +798,29 @@ def load_index_cached(idx: Path):
     if loaded:
         _INDEX_CACHE[str(idx)] = (sig, loaded)
     return loaded
+
+
+DATED_KINDS = ("lecture", "summary", "board")
+
+
+def data_dir_of(idx: Path, man: dict) -> Path:
+    """Thư mục dữ liệu của chỉ mục: theo bố cục chuẩn <dự án>/data + <dự án>/index/lecture-v2, không thì theo manifest."""
+    near = idx.parent.parent / "data"
+    return near if default_index_dir(near) == idx and near.is_dir() else Path(man.get("data") or "")
+
+
+def _scope(idx: Path, loaded, filters):
+    """(bộ lọc đã trừ exclude.txt, bảng ngày) — áp dụng ngay, không phải chờ dựng lại chỉ mục."""
+    from dataclasses import replace
+
+    import lecture_dates
+    man, chunks, _ = loaded
+    data = data_dir_of(idx, man)
+    names = excluded_names(data)
+    if names:
+        drop = {f for f in {c.get("file", "") for c in chunks} if f and matched_exclusion(names, f)}
+        filters = replace(filters, exclude_files=set(filters.exclude_files) | drop)
+    return filters, lecture_dates.book(data)
 
 
 def prepare_query(question: str, use_llm_rewrite: bool = True, timings: dict | None = None):
@@ -830,9 +852,13 @@ def search_prepared(idx: Path, loaded, question: str, queries: list[str], qv, k:
             filters.subject = sf["subject"]
         if not (filters.date_from or filters.date_to) and sf.get("date_from"):
             filters.date_from, filters.date_to = _d.fromisoformat(sf["date_from"]), _d.fromisoformat(sf["date_to"])
-    allowed = retrieval.metadata_mask(chunks, filters, subject_of, doc_date)
+    filters, dates = _scope(idx, loaded, filters)
+    allowed = retrieval.metadata_mask(chunks, filters, subject_of, doc_date,
+                                      lambda c: dates.date(c["doc"], c.get("file", "")))
     if not allowed.any():
         return []
+    if man.get("embed_model") not in (None, EMBED_MODEL) or E.shape[1] != qv.shape[1]:
+        raise ValueError("Model nhúng đã đổi. Cập nhật chỉ mục trước khi hỏi.")
     dense = E @ qv.T                                         # (n_chunks, n_queries)
     bm = get_bm25(idx, chunks)
     bm_lists = [np.asarray(bm.scores(tokenize(qq))) for qq in queries]
@@ -844,8 +870,13 @@ def search_prepared(idx: Path, loaded, question: str, queries: list[str], qv, k:
         reranker, why = rerank.load(cfg.rerank)
         if reranker is None:
             log(f"(reranker tắt: {why})")
-    return retrieval.rank(chunks, dense, bm_lists, phrase, allowed, k, cfg, subject_of, reranker=reranker,
+    hits = retrieval.rank(chunks, dense, bm_lists, phrase, allowed, k, cfg, subject_of, reranker=reranker,
                           query=queries[1] if len(queries) > 1 else queries[0])
+    for h in hits:                                           # ngày đi kèm nguồn; mâu thuẫn -> không có ngày
+        if h["kind"] in DATED_KINDS:
+            r = dates.info(h["doc"], h.get("file", ""))
+            h["date"], h["date_status"] = r["date"], r["status"]
+    return hits
 
 
 def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
@@ -870,7 +901,12 @@ def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
     understanding = qu.understand(question, subjects)
     if info is not None:
         info["understanding"], info["retrieval"] = understanding, cfg.name
-    if not retrieval.metadata_mask(loaded[1], filters, subject_of, doc_date).any():
+    filters, dates = _scope(idx, loaded, filters)
+    if info is not None and (date_from or date_to):
+        info["date_filter"] = retrieval.date_exclusions(loaded[1], filters, subject_of,
+                                                        lambda c: dates.info(c["doc"], c.get("file", "")))
+    if not retrieval.metadata_mask(loaded[1], filters, subject_of, doc_date,
+                                   lambda c: dates.date(c["doc"], c.get("file", ""))).any():
         return [], [question]
     queries, qv = prepare_query(question, use_llm_rewrite, timings)
     return search_prepared(idx, loaded, question, queries, qv, k, filters, cfg, understanding), queries
@@ -880,13 +916,25 @@ def search(idx: Path, question: str, k: int = 8, kinds: set[str] | None = None,
 # 4. Trả lời có trích dẫn + kiểm tra trích dẫn
 # --------------------------------------------------------------------------- #
 
+def hit_date(c: dict):
+    """Ngày của một nguồn: theo bảng ngày đã gắn khi tìm; nguồn chưa gắn thì đọc tên tệp. Tên PDF '3.7' không phải ngày."""
+    from datetime import date
+    if c["kind"] not in DATED_KINDS:
+        return None
+    if "date_status" in c:
+        return date.fromisoformat(c["date"]) if c.get("date") else None
+    return doc_date(c["doc"])
+
+
 def cite_label(c: dict, with_date: bool = False) -> str:
     if c.get("src") == "thesis":
         return "Tài liệu luận văn: " + cite_label({**c, "src": None})
     k = c["kind"]
     if with_date:
-        dt = doc_date(c["doc"]) if k in ("lecture", "summary", "board") else None   # tên PDF '3.7' không phải ngày
         base = cite_label(c)
+        if c.get("date_status") == "conflict":
+            return base + "; ngày chưa xác định"
+        dt = hit_date(c)
         return base + (f"; ngày {fmt_date(dt)}" if dt else "")
     if k == "lecture":
         return f"{c['doc']} · {lt.fmt_ts(c['start'])}"
@@ -945,150 +993,6 @@ def build_sources(hits: list[dict], max_chars: int = 1900) -> str:
     return "\n\n".join(out)
 
 
-CITE_RE = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
-
-
-def check_citations(answer: str, n: int) -> tuple[str, list[int], list[int]]:
-    """Gỡ trích dẫn không tồn tại; trả về (câu trả lời đã sửa, các số hợp lệ đã dùng, các số bị gỡ)."""
-    used, bad = [], []
-
-    def fix(m):
-        nums = [int(x) for x in re.split(r"\s*[,;]\s*", m.group(1))]
-        if 0 in nums:                    # vd khoảng [0, 1] trong công thức — không phải trích dẫn
-            return m.group(0)
-        ok = [x for x in nums if 1 <= x <= n]
-        bad.extend(x for x in nums if not 1 <= x <= n)
-        for x in ok:
-            if x not in used:
-                used.append(x)
-        return "".join(f"[{x}]" for x in ok)
-
-    fixed = CITE_RE.sub(fix, answer)
-    return fixed, used, bad
-
-
-# --------------------------------------------------------------------------- #
-# 5. Kiểm tra chéo: model thứ hai (khác họ) đối chiếu từng câu với đúng nguồn nó trích
-# --------------------------------------------------------------------------- #
-
-VERIFY_PROMPT = """\
-You are a strict fact-checker. You get a QUESTION, numbered SOURCES and numbered CLAIMS (an answer split into
-sentences, possibly in Vietnamese). For each claim decide whether the sources IT CITES support it.
-Sources are Russian lecture transcripts from speech recognition (they contain recognition errors), research
-papers, photos of the blackboard read by a machine, or table rows. Your own knowledge does NOT count as support.
-
-Verdicts:
-- "supported": the cited sources clearly state or directly imply the claim.
-- "partial": part of the claim is supported, but some detail (number, condition, name, direction) is not.
-- "unsupported": the cited sources do not say this, say the opposite, or are about another topic.
-- "off_topic": the sources support it, but it is about a DIFFERENT event/situation than the QUESTION asks.
-Watch for reversed meaning: "obtuse" (тупой, tù) vs "acute" (острый, nhọn), "equals zero" vs "is maximal",
-"tension" vs "compression". If the claim reverses the source, the verdict is "unsupported".
-
-For "supported" and "partial" you MUST give "quote": 5-25 consecutive words copied EXACTLY from one cited
-source, in its original language, character by character (keep its recognition errors). Never translate or
-paraphrase the quote. If you cannot find such words, the verdict is "unsupported" and "quote" is "".
-
-QUESTION the answer was written for: {question}
-
-SOURCES:
-{sources}
-
-Return ONLY JSON: {{"results": [{{"id": 1, "verdict": "supported|partial|unsupported|off_topic", "quote": "...", "note": "max 12 words, written in Vietnamese (tiếng Việt)"}}]}}
-
-CLAIMS:
-{claims}
-"""
-
-SENT_SPLIT = re.compile(r"(?<=[.!?…])\s+|\n+")
-CITE_AFTER_PUNCT = re.compile(r"([.!?…])\s*((?:\[\d+(?:\s*[,;]\s*\d+)*\]\s*)+)")
-
-
-def normalize_citations(ans: str) -> str:
-    """'… câu. [1][3] Câu sau' -> '… câu [1][3]. Câu sau' (trích dẫn thuộc về câu đứng TRƯỚC nó)."""
-    def mv(m):
-        cites = re.sub(r"\s+", "", m.group(2))
-        return f" {cites}{m.group(1)} "
-    return re.sub(r"[ \t]{2,}", " ", CITE_AFTER_PUNCT.sub(mv, ans)).strip()
-NOT_FOUND_RE = re.compile(r"((không|chưa) (tìm thấy|có thông tin|đề cập|nêu|nói|cung cấp)|không chứa|"
-                          r"нет (информации|сведений)|не содерж|не найден|не упомина)",
-                          re.IGNORECASE)
-
-
-CONCLUSION_RE = re.compile(r"\s*(do đó|vì vậy|vì thế|tóm lại|như vậy|nói cách khác|kết luận|"
-                           r"таким образом|итак|следовательно|в итоге)\b", re.IGNORECASE)
-
-
-TASKLINE_RE = re.compile(r"\s*(yêu cầu|đề yêu cầu|bước này yêu cầu)\s*:", re.IGNORECASE)
-
-
-def split_claims(ans: str) -> list[dict]:
-    """Tách câu trả lời thành các câu; mỗi câu kèm số nguồn nó trích."""
-    out = []
-    for part in SENT_SPLIT.split(ans):
-        t = part.strip()
-        if len(re.sub(CITE_RE, "", t).strip(" -*•.:")) < 8:
-            continue
-        cites = []
-        for m in CITE_RE.finditer(t):
-            for x in re.split(r"\s*[,;]\s*", m.group(1)):
-                if x.isdigit() and int(x) not in cites:
-                    cites.append(int(x))
-        out.append({"text": t, "cites": cites})
-    return out
-
-
-_VI_ONLY = re.compile(r"[ăâđêôơưĂÂĐÊÔƠƯàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]")
-
-
-def _qtoks(text: str) -> list[str]:
-    # v2.14: gồm cả chữ tiếng Việt có dấu (trước đây 'Thông' bị cắt thành 'Th','ng' -> câu trích tiếng Việt
-    # bị đổi nghĩa vẫn lọt qua). Tiếng Nga không đổi.
-    return [w.lower().replace("ё", "е") for w in re.findall(r"[А-Яа-яЁёA-Za-zÀ-ɏḀ-ỿ]+|\d+", text)]
-
-
-def quote_found(quote: str, texts: list[str]) -> bool:
-    """Câu trích mà model kiểm tra đưa ra có THẬT SỰ nằm trong nguồn không (cho phép lệch vài từ).
-    Đây là chốt chặn bằng code: model nhỏ hay 'gật đầu' cho qua, nhưng không bịa được câu có trong nguồn."""
-    import difflib
-    q = _qtoks(quote)
-    if len(q) < 3:
-        return False
-    vi_quote = bool(_VI_ONLY.search(quote))
-    for t in texts:
-        st = _qtoks(t)
-        if not st:
-            continue
-        sset = set(st)
-        # từ (≥ 4 chữ) của câu trích mà nguồn KHÔNG có: tối đa 1 (lỗi nhận dạng); 2+ = câu đã bị sửa.
-        # 1 từ lệch chỉ được nhận nếu là lỗi chính tả, không phải từ trái nghĩa ('увеличивается' thay 'уменьшается')
-        missing = [w for w in q if w not in sset and len(w) >= 4]
-        if len(missing) > (1 if len(q) >= 8 else 0):
-            continue
-        if missing:
-            w = missing[0]
-            near = max((difflib.SequenceMatcher(None, w, x).ratio() for x in sset if abs(len(x) - len(w)) <= 3),
-                       default=0.0)
-            if near < 0.8 or any(w.startswith(a_) and any(x.startswith(b_) for x in sset)
-                                 for a0, b0 in _ANTONYMS for a_, b_ in ((a0, b0), (b0, a0))):
-                continue
-        cov = sum(1 for w in q if w in sset) / len(q)
-        run = difflib.SequenceMatcher(None, q, st, autojunk=False).find_longest_match(0, len(q), 0, len(st)).size
-        if vi_quote:                     # v2.14: nguồn tiếng Việt do máy/người viết (không có lỗi nhận dạng):
-            if run >= max(3, math.ceil(0.9 * len(q))):     # từ tiếng Việt là âm tiết ngắn -> đòi gần nguyên văn
-                return True
-            continue
-        if (cov >= 0.8 and run >= min(5, len(q))) or (cov >= 0.95 and run >= 3):
-            return True
-    return False
-
-
-_ANTONYMS = [("increas", "decreas"), ("увелич", "уменьш"), ("больш", "меньш"), ("выш", "ниж"), ("upper", "lower"),
-             ("higher", "lower"), ("tensi", "compress"), ("растяж", "сжат"), ("шарнир", "защемл"), ("острый", "тупой"),
-             ("остр", "туп"), ("stable", "unstable"), ("устойчив", "неустойчив"), ("возраст", "убыва"),
-             ("положит", "отрицат"), ("maxim", "minim"), ("максим", "миним"), ("верн", "неверн")]
-
-
 def verify(claims: list[dict], hits: list[dict], model: str | None = None, question: str = "",
            batch: int = 4) -> list[dict]:
     """Gắn verdict + câu trích gốc cho từng câu. Câu không trích nguồn -> 'no_citation' (kiểm bằng code).
@@ -1120,7 +1024,7 @@ def verify(claims: list[dict], hits: list[dict], model: str | None = None, quest
             res = d.get("results", []) if isinstance(d, dict) else (d if isinstance(d, list) else [])
             by_id = {int(r.get("id", 0)): r for r in res if isinstance(r, dict) and str(r.get("id", "")).isdigit()}
         except Exception as e:
-            log(f"(không chạy được bước kiểm tra chéo: {type(e).__name__}: {e})")
+            log(f"(không chạy được bước kiểm tra chéo: {type(e).__name__})")
             by_id = {}
         for i, c in enumerate(part, 1):
             r = by_id.get(i)
@@ -1129,8 +1033,9 @@ def verify(claims: list[dict], hits: list[dict], model: str | None = None, quest
             c["note"] = str(r.get("note", "")) if r else ""
             c["quote"] = str(r.get("quote", "") or "").strip() if r else ""
             if c["verdict"] in ("supported", "partial"):
-                texts = [hits[n - 1]["text"] for n in c["cites"] if 1 <= n <= len(hits)]
-                if not quote_found(c["quote"], texts):
+                c["matched_cites"] = [n for n in c["cites"] if 1 <= n <= len(hits)
+                                      and quote_found(c["quote"], [hits[n - 1]["text"][:1900]])]
+                if not c["matched_cites"]:
                     c["verdict"] = "unverified"
                     c["note"] = "không tìm thấy câu gốc trong nguồn để đối chiếu"
                     c["quote"] = ""
@@ -1151,6 +1056,11 @@ def verify_answer(res: dict, question: str, strict: bool = False, model: str | N
     if loaded:
         lookup = verification.make_lecture_lookup(loaded[1], quote_found)
     res["status_counts"] = verification.annotate(claims, hits, lookup)
+    # Dùng cùng mức cảnh báo trong văn bản, web và kết quả xuất.
+    for claim in claims:
+        if claim["verdict"] == "supported" and claim["status"] in ("PARTIALLY_SUPPORTED", "INFERRED"):
+            claim["verdict"] = "partial" if claim["status"] == "PARTIALLY_SUPPORTED" else "unverified"
+            claim["note"] = claim["status_reason"]
     res["claims"] = claims
     res["verify_seconds"] = round(time.time() - t1, 1)
     res.setdefault("timings", {})["verify"] = res["verify_seconds"]
@@ -1307,21 +1217,14 @@ def read_doc_text(path: Path) -> str:
     validate_document(path)
     ext = path.suffix.lower()
     if ext == ".pdf":
-        return "\n".join((pg.extract_text() or "") for pg in pdf_pages(path))
+        return "\n".join(pdf_text.page_text(pg) for pg in pdf_pages(path))
     if ext in (".xlsx", ".csv"):
         return "\n".join(c["text"] for c in chunks_from_table(path))
     return path.read_text("utf-8", errors="replace")
 
 
-# Công thức Word -> PDF hay ra chữ lạ: chữ toán nghiêng (𝑰, 𝑫) sửa bằng NFKC; chỉ số dưới/trên của font Cambria Math
-# thường thành ký tự Oriya (ଵଶଷସ = 1234, ି = −).
-_SUBSCRIPT_FIX = str.maketrans({"ଵ": "1", "ଶ": "2", "ଷ": "3", "ସ": "4", "ି": "-", "௜": "i", "௝": "j",
-                                "ඨ": "√", "൮": "(", "൲": ")", "ቂ": "[", "ቃ": "]", "෍": "Σ", "න": "∫"})
-
-
 def _clean_step_text(t: str) -> str:
-    import unicodedata
-    t = unicodedata.normalize("NFKC", t).translate(_SUBSCRIPT_FIX)
+    t = unicodedata.normalize("NFKC", quantities.superscripts(t))   # NFKC một mình biến 10⁴ thành 104
     t = "\n".join(x for x in t.splitlines() if not re.match(r"\s*(Рисунок|Таблица)\s", x))
     return re.sub(r"[ \t]*\n[ \t]*\n+", "\n", re.sub(r"[ \t]{2,}", " ", t)).strip()
 

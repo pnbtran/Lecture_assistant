@@ -13,7 +13,13 @@ Câu không phải khẳng định (báo không tìm thấy, câu kết luận, 
 """
 from __future__ import annotations
 
+import math
 import re
+
+from pathlib import PurePosixPath
+
+import evidence
+import quantities as qt
 
 STATUSES = ("SUPPORTED", "PARTIALLY_SUPPORTED", "INFERRED", "CONTRADICTED", "NOT_FOUND")
 STATUS_VI = {
@@ -56,7 +62,8 @@ def classify(claim: dict, hits: list[dict], lecture_lookup=None) -> tuple[str | 
         return None, ""
     if v == "unchecked":
         return None, "chưa kiểm được"
-    cited = [hits[n - 1] for n in claim.get("cites", []) if 1 <= n <= len(hits)]
+    refs = claim.get("matched_cites", claim.get("cites", []))
+    cited = [hits[n - 1] for n in refs if 1 <= n <= len(hits)]
     if v == "contradicted" or (v == "unsupported" and CONTRA_NOTE.search(claim.get("note") or "")):
         return "CONTRADICTED", "model kiểm tra: nguồn nói ngược lại"
     if v in ("unsupported", "no_citation"):
@@ -69,14 +76,21 @@ def classify(claim: dict, hits: list[dict], lecture_lookup=None) -> tuple[str | 
     status = "SUPPORTED" if v == "supported" else "PARTIALLY_SUPPORTED"
     reason = "" if status == "SUPPORTED" else "model kiểm tra: chỉ đúng một phần"
     kinds = {h.get("kind") for h in cited}
-    if cited and not (kinds & ORIGINAL_KINDS):
+    if not cited:
+        return "NOT_FOUND", "không có nguồn hợp lệ"
+    if not (kinds & ORIGINAL_KINDS):
         orig_ok = bool(lecture_lookup) and any(lecture_lookup(h, claim.get("quote", "")) for h in cited
                                                if h.get("kind") == "summary")
         if not orig_ok:
             return "INFERRED", "chỉ dựa trên bản tóm tắt máy / ảnh bảng máy đọc, chưa đối chiếu được lời giảng gốc"
-    ok, missing = numbers_supported(claim.get("text", ""), [h.get("text", "") for h in cited])
-    if not ok:
-        return "PARTIALLY_SUPPORTED", "số liệu không có trong nguồn: " + ", ".join(missing[:5])
+    text, quote = claim.get("text", ""), claim.get("quote", "")
+    # verify đã xác nhận câu trích. Dữ liệu cũ chỉ lưu verdict vẫn dùng phép kiểm số cũ.
+    if "matched_cites" in claim or any(c.isdigit() for c in quote) or evidence.formulas(quote):
+        missing = evidence.unsupported(CITE_RE.sub(" ", text), quote)
+    else:
+        _, missing = numbers_supported(text, [h.get("text", "") for h in cited])
+    if missing:
+        return "PARTIALLY_SUPPORTED", "cần đối chiếu với câu trích: " + ", ".join(missing[:5])
     return status, reason
 
 
@@ -93,15 +107,88 @@ def annotate(claims: list[dict], hits: list[dict], lecture_lookup=None) -> dict:
 
 def make_lecture_lookup(chunks: list[dict], quote_found):
     """Tra câu trích của đoạn TÓM TẮT trong đoạn lời giảng gốc cùng bài, cùng khoảng thời gian (±60 s)."""
-    by_doc: dict[str, list[dict]] = {}
+    def key(hit):
+        folder = PurePosixPath(hit.get("file", "").replace("\\", "/")).parent
+        return (folder, hit.get("doc"))
+
+    by_doc: dict[tuple, list[dict]] = {}
     for c in chunks:
         if c.get("kind") == "lecture":
-            by_doc.setdefault(c["doc"], []).append(c)
+            by_doc.setdefault(key(c), []).append(c)
 
     def lookup(hit: dict, quote: str) -> bool:
         if not quote or hit.get("start") is None:
             return False
         lo, hi = hit["start"] - 60, (hit.get("end") or hit["start"]) + 60
-        texts = [c["text"] for c in by_doc.get(hit.get("doc"), []) if c["end"] >= lo and c["start"] <= hi]
+        texts = [c["text"] for c in by_doc.get(key(hit), []) if c["end"] >= lo and c["start"] <= hi]
         return bool(texts) and quote_found(quote, texts)
     return lookup
+
+
+# --------------------------------------------------------------------------- #
+# Số liệu của thẻ ôn tập (v2.16): chỉ CẢNH BÁO, không kết luận đúng sai
+# --------------------------------------------------------------------------- #
+
+NUM_CONFLICT, NUM_UNVERIFIED, NUM_OK, NUM_NONE = "conflict", "unverified", "ok", "none"
+ROUNDING = 0.02                          # lệch tới 2%: có thể chỉ là làm tròn, không gọi là mâu thuẫn
+
+
+def _close(a: qt.Quantity, b: qt.Quantity, tol: float) -> bool:
+    return any(math.isclose(x * a.factor, y * b.factor, rel_tol=tol) for x in a.values for y in b.values)
+
+
+def _supports(q: qt.Quantity, s: qt.Quantity) -> bool:
+    if q.dim and s.dim:
+        return q.dim == s.dim and q.same_value(s)
+    if q.dim and q.dim == (("%", 1),):                        # 5% = 0,05
+        return any(math.isclose(a / 100, b, rel_tol=1e-6) for a in q.values for b in s.values)
+    if q.dim and q.dim != (("x", 1),):
+        return False                                          # nguồn chỉ có con số, không nói đơn vị
+    return q.same_number(s)
+
+
+def check_quantities(answer: str, quote: str, context: str = "") -> dict:
+    """So từng số liệu trong đáp án với câu trích và lời giảng quanh đó.
+
+      conflict    câu trích có số CÙNG LOẠI ĐƠN VỊ nhưng khác giá trị, hoặc cùng con số nhưng khác đơn vị
+      unverified  không thấy trong đoạn nguồn (thầy có thể nói chỗ khác, hoặc máy phiên âm sót), hoặc nguồn không nói đơn vị
+
+    Trả {"status": conflict|unverified|ok|none, "items": [{raw, status, reason, found}], "total"}; items chỉ gồm số cần
+    đối chiếu. Dấu âm/dương không được so."""
+    mine = [q for q in qt.quantities(answer)
+            if q.dim or q.parts or not all(f"{v:g}" in NUM_WORDS_OK for v in q.values)]
+    near = qt.quantities(quote)
+    have = near + qt.quantities(context) + qt.spoken_extras(quote + " \n " + context)
+    bare = {v for s in have for v in s.values if s.dim is None}
+    items, seen = [], set()
+    for q in mine:
+        if any(_supports(q, s) for s in have) or q.parts and all(p in bare or f"{p:g}" in NUM_WORDS_OK for p in q.parts):
+            continue
+        status, reason, found = NUM_UNVERIFIED, "không thấy trong đoạn lời giảng quanh câu trích", []
+        same_unit = [s for s in near if q.dim and s.dim == q.dim]
+        other = [s for s in same_unit if not any(_supports(m, s) for m in mine)]
+        if any(_close(q, s, ROUNDING) for s in same_unit):
+            reason, found = "gần bằng số trong câu trích, có thể do làm tròn", same_unit
+        elif other:
+            status, reason, found = NUM_CONFLICT, "câu trích nêu giá trị khác", other
+        elif units := [s for s in near if q.dim and s.dim and s.dim != q.dim and q.same_number(s)]:
+            status, reason, found = NUM_CONFLICT, "câu trích nêu cùng con số với đơn vị khác", units
+        elif q.dim and any(s.dim is None and q.same_number(s) for s in have):
+            reason = "nguồn có con số này nhưng không nói đơn vị"
+        if q.raw not in seen:
+            seen.add(q.raw)
+            items.append({"raw": q.raw, "status": status, "reason": reason,
+                          "found": list(dict.fromkeys(s.raw for s in found))[:3]})
+    items.sort(key=lambda x: x["status"] != NUM_CONFLICT)
+    return {"status": items[0]["status"] if items else NUM_OK if mine else NUM_NONE, "items": items, "total": len(mine)}
+
+
+def quantity_warning(check: dict) -> list[str]:
+    """Kết quả check_quantities -> các dòng chữ cho bản xuất (Markdown, Anki, HTML)."""
+    out = []
+    for st, head in ((NUM_CONFLICT, "Số liệu có thể mâu thuẫn với câu trích"), (NUM_UNVERIFIED, "Số liệu chưa xác minh")):
+        got = [x for x in check["items"] if x["status"] == st]
+        if got:
+            out.append(f"{head}: " + "; ".join(x["raw"] + (f" (câu trích: {', '.join(x['found'])})" if x["found"] else "")
+                                               for x in got) + ". Hãy nghe lại để đối chiếu.")
+    return out
