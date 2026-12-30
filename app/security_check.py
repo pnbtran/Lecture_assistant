@@ -94,8 +94,9 @@ def allowed_staged(name):
     return bool(re.fullmatch(
         r"(?:app/[a-zA-Z0-9_]+\.py|tests/(?:test_[a-zA-Z0-9_]+|_helpers)\.py|"
         r"docs/(?:security/)?[A-Z0-9_]+\.md|(?:README|AGENTS|CHANGELOG)\.md|"
-        r"\.github/pull_request_template\.md|requirements(?:-lock)?\.txt|\.gitignore|setup\.ps1|"
-        r"(?:start_assistant|on_thi|phien_am|tu_dong_phien_am|goi_y_thuat_ngu|security_check)\.bat)", name))
+        r"app/ui/(?:index\.html|style\.css|(?:core|reader|math|study|quiz|dates)\.js)|"
+        r"\.github/workflows/tests\.yml|\.github/pull_request_template\.md|requirements(?:-lock)?\.txt|\.gitignore|setup\.ps1|"
+        r"(?:start_assistant|do_phien_am|on_thi|phien_am|tu_dong_phien_am|goi_y_thuat_ngu|security_check)\.bat)", name))
 
 
 def check_staged():
