@@ -34,8 +34,11 @@ for _st in (sys.stdout, sys.stderr):
         pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lecture_dates  # noqa: E402
 import lecture_tool as lt  # noqa: E402
+import progress  # noqa: E402
 import rag  # noqa: E402
+import verification  # noqa: E402
 
 PROMPT_VERSION = 2
 CARD_PROMPT = """\
@@ -99,18 +102,20 @@ def window_id(w: dict, per: int) -> str:
     return hashlib.sha1(f"{PROMPT_VERSION}|{per}|{w['doc']}|{w['text']}".encode("utf-8")).hexdigest()[:16]
 
 
-def gen_cards(subject: str, chunks: list[dict], per: int, cache: dict, cache_p: Path) -> list[dict]:
+def gen_cards(subject: str, chunks: list[dict], per: int, cache: dict, cache_p: Path, keep: list[dict] = ()) -> list[dict]:
+    """keep = thẻ người học đang có: giữ nguyên hết, câu mới trùng ý với chúng thì bỏ."""
     ws = windows(chunks)
     cards = []
     t0 = time.time()
     n_new = 0
     for i, w in enumerate(ws, 1):
+        progress.report("cards", i, len(ws))
         if len(w["text"]) < 600:
             continue
         key = window_id(w, per)
         if key not in cache:
             n_new += 1
-            log(f"[{i}/{len(ws)}] {w['doc']} {lt.fmt_ts(w['start'])}–{lt.fmt_ts(w['end'])}")
+            log(f"[{i}/{len(ws)}] {lt.fmt_ts(w['start'])}–{lt.fmt_ts(w['end'])}")
             prompt = CARD_PROMPT.format(subject=subject, doc=w["doc"], t0=lt.fmt_ts(w["start"]),
                                         t1=lt.fmt_ts(w["end"]), n=per, text=w["text"][:6000])
             try:
@@ -118,7 +123,7 @@ def gen_cards(subject: str, chunks: list[dict], per: int, cache: dict, cache_p: 
             except SystemExit:
                 raise
             except Exception as e:
-                log(f"    lỗi: {type(e).__name__}: {e}")
+                log(f"    lỗi: {type(e).__name__}")
                 continue
             got = []
             for c in (d.get("cards") if isinstance(d, dict) else None) or []:
@@ -138,11 +143,12 @@ def gen_cards(subject: str, chunks: list[dict], per: int, cache: dict, cache_p: 
         cards += cache[key]
     _save(cache_p, cache)
     # bỏ câu trùng (cùng ý hỏi ở hai bài / hai đoạn)
-    uniq = []
+    uniq = list(keep)
     for c in cards:
         if any(_sim(c["q_ru"], u["q_ru"]) > 0.85 for u in uniq):
             continue
-        uniq.append(c)
+        at = next((i for i, u in enumerate(uniq) if keep and u["t"] > c["t"]), len(uniq))     # chen theo giờ, thẻ cũ giữ thứ tự
+        uniq.insert(at, c)
     return uniq
 
 
@@ -151,13 +157,13 @@ def ticket_cards(subject_folder: str, questions: list[str], idx: Path, cache: di
     for i, q in enumerate(questions, 1):
         key = "T|" + hashlib.sha1(q.encode("utf-8")).hexdigest()[:16]
         if key not in cache:
-            log(f"[câu thi {i}/{len(questions)}] {q[:90]}")
+            log(f"[câu thi {i}/{len(questions)}]")
             try:
                 res = rag.answer(idx, q, k=8, lang="vi", subject=subject_folder, check=True)
             except SystemExit:
                 raise
             except Exception as e:
-                log(f"    lỗi: {type(e).__name__}: {e}")
+                log(f"    lỗi: {type(e).__name__}")
                 continue
             used = set(res.get("used") or [])
             srcs = [rag.cite_label(h) for n, h in enumerate(res.get("hits", []), 1) if n in used]
@@ -182,6 +188,18 @@ def card_src(c: dict) -> str:
     return f"{c['doc']} · {lt.fmt_ts(c['t'])}"
 
 
+def with_warnings(cards: list[dict], chunks: list[dict]) -> list[dict]:
+    """Bản sao của thẻ tự sinh kèm cảnh báo số liệu (không ghi vào cache, không bỏ hay sửa thẻ nào)."""
+    by_doc: dict[str, list[dict]] = {}
+    for c in chunks:
+        by_doc.setdefault(c["doc"], []).append(c)
+    out = []
+    for c in cards:
+        near = " ".join(x["text"] for x in by_doc.get(c["doc"], []) if x["end"] >= c["t"] - 60 and x["start"] <= c["t"] + 180)
+        out.append(c | {"warn": verification.quantity_warning(verification.check_quantities(c["a_vi"], c["quote"], near))})
+    return out
+
+
 def write_outputs(ed: Path, subj: str, cards: list[dict]) -> Path:
     if not subj or Path(subj).name != subj or subj in (".", "..") or ":" in subj:
         raise ValueError("Tên môn không hợp lệ")
@@ -190,9 +208,11 @@ def write_outputs(ed: Path, subj: str, cards: list[dict]) -> Path:
     tsv = []
     for i, c in enumerate(cards, 1):
         md.append(f"## {i}. {c['q_ru']}\n" + (f"_{c['q_vi']}_\n" if c.get("q_vi") else "")
-                  + f"\n{c['a_vi']}\n\n> Nguồn: {card_src(c)}" + (f" — «{c['quote']}»" if c.get("quote") else "") + "\n")
+                  + f"\n{c['a_vi']}\n\n> Nguồn: {card_src(c)}" + (f" — «{c['quote']}»" if c.get("quote") else "")
+                  + "".join(f"\n>\n> ⚠ {w}" for w in c.get("warn", [])) + "\n")
         front = e(c["q_ru"]) + (f"<br><i>{e(c['q_vi'])}</i>" if c.get("q_vi") else "")
-        back = e(c["a_vi"]).replace("\n", "<br>") + f"<br><small>{e(card_src(c))}</small>"
+        back = e(c["a_vi"]).replace("\n", "<br>") + f"<br><small>{e(card_src(c))}</small>" \
+            + "".join(f"<br><small>⚠ {e(w)}</small>" for w in c.get("warn", []))
         def cell(value):
             value = " ".join(value.split())
             return "'" + value if value.startswith(("=", "+", "-", "@")) else value
@@ -200,14 +220,14 @@ def write_outputs(ed: Path, subj: str, cards: list[dict]) -> Path:
     (ed / f"{subj}_on_thi.md").write_text("\n".join(md), "utf-8")
     (ed / f"{subj}_on_thi.tsv").write_text("\n".join(tsv) + "\n", "utf-8")
     data = json.dumps([{"q": c["q_ru"], "qv": c.get("q_vi", ""), "a": c["a_vi"], "s": card_src(c),
-                        "quote": c.get("quote", ""), "ticket": bool(c.get("ticket"))} for c in cards],
+                        "quote": c.get("quote", ""), "w": c.get("warn", []), "ticket": bool(c.get("ticket"))} for c in cards],
                       ensure_ascii=False).replace("</", "<\\/")
     page = f"""<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ôn thi — {e(subj)}</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>body{{font:17px/1.55 system-ui,sans-serif;margin:0;background:#f7f6f3;color:#1f1e1c}}.top{{padding:12px 16px;background:#fff;border-bottom:1px solid #e4e1da;position:sticky;top:0}}
 .card{{background:#fff;margin:16px;padding:18px;border-radius:14px;border:1px solid #e4e1da;min-height:180px}}.q{{font-weight:600;font-size:19px}}.qv{{color:#666;font-style:italic;margin-top:6px}}
-.a{{margin-top:14px;white-space:pre-wrap}}.s{{color:#777;font-size:13px;margin-top:10px}}.quote{{color:#25603a;font-size:13px;margin-top:6px}}
+.a{{margin-top:14px;white-space:pre-wrap}}.s{{color:#777;font-size:13px;margin-top:10px}}.quote{{color:#25603a;font-size:13px;margin-top:6px}}.w{{color:#8a5a00;font-size:13px;margin-top:6px}}
 .bar{{display:flex;gap:8px;margin:0 16px 24px}}button{{font:inherit;flex:1;padding:12px;border-radius:10px;border:1px solid #ccc;background:#fff}}
 button.y{{background:#1f1e1c;color:#fff}}.hint{{color:#999;text-align:center;margin-top:30px}}label{{font-size:14px}}</style></head><body>
 <div class="top"><b>Ôn thi — {e(subj)}</b> · <span id="cnt"></span> · <label><input type="checkbox" id="only" checked> chỉ câu chưa nhớ</label>
@@ -222,7 +242,7 @@ function build(){{deck=D.filter(x=>(!document.getElementById("only").checked||!(
 function draw(){{const c=document.getElementById("c");document.getElementById("cnt").textContent=`${{D.filter(x=>S[x.q]>=2).length}}/${{D.length}} đã nhớ`;
  if(!deck.length){{c.innerHTML='<div class="hint">Đã nhớ hết. Bỏ tick “chỉ câu chưa nhớ” để ôn lại.</div>';return}}
  const x=deck[i%deck.length];c.innerHTML=`<div class="q">${{esc(x.q)}}</div>`+(x.qv?`<div class="qv">${{esc(x.qv)}}</div>`:"")+
-  (shown?`<div class="a">${{esc(x.a)}}</div><div class="s">${{esc(x.s)}}</div>`+(x.quote?`<div class="quote">«${{esc(x.quote)}}»</div>`:""):`<div class="hint">Chạm để xem đáp án</div>`);
+  (shown?`<div class="a">${{esc(x.a)}}</div><div class="s">${{esc(x.s)}}</div>`+(x.quote?`<div class="quote">«${{esc(x.quote)}}»</div>`:"")+(x.w||[]).map(w=>`<div class="w">⚠ ${{esc(w)}}</div>`).join(""):`<div class="hint">Chạm để xem đáp án</div>`);
 }}
 function mark(ok){{if(!deck.length)return;const x=deck[i%deck.length];S[x.q]=ok?(S[x.q]||0)+1:0;
  if(ok&&S[x.q]>=2&&document.getElementById("only").checked)deck.splice(i%deck.length,1);else i++;shown=false;draw()}}
@@ -244,11 +264,14 @@ def run(subject_folder: str, per: int = 2, data: Path | None = None, idx: Path |
     if not loaded:
         raise SystemExit("Chưa có chỉ mục — bấm “Cập nhật chỉ mục” trước.")
     _, chunks, _ = loaded
-    lec = [c for c in chunks if c["kind"] == "lecture" and rag.subject_of(c.get("file", "")) == subject_folder]
+    names = rag.excluded_names(data)                     # có hiệu lực ngay cả khi chưa dựng lại chỉ mục
+    lec = [c for c in chunks if c["kind"] == "lecture" and rag.subject_of(c.get("file", "")) == subject_folder
+           and not (names and rag.matched_exclusion(names, c.get("file", "")))]
     if not lec:
         subs = sorted({rag.subject_of(c.get("file", "")) for c in chunks if c["kind"] == "lecture"} - {""})
         raise SystemExit(f"Không có bài giảng nào của môn '{subject_folder}'. Các môn có: {', '.join(subs)}")
-    lec.sort(key=lambda c: (str(rag.doc_date(c["doc"]) or ""), c["doc"], c["start"]))
+    dates = lecture_dates.book(data)
+    lec.sort(key=lambda c: (str(dates.date(c["doc"], c.get("file", "")) or ""), c["doc"], c["start"]))
     rag.check_ollama()
     ed = data / "exam"
     ed.mkdir(parents=True, exist_ok=True)
@@ -258,18 +281,18 @@ def run(subject_folder: str, per: int = 2, data: Path | None = None, idx: Path |
     except Exception:
         cache = {}
     subj_ru = lt.subject_name(subject_folder, data)
-    log(f"Môn {subject_folder}: {len({c['doc'] for c in lec})} bài, {len(lec)} đoạn lời giảng")
+    log(f"{len({c['doc'] for c in lec})} bài, {len(lec)} đoạn lời giảng")
     qf = ed / f"{subject_folder}.txt"
     tickets = []
     if qf.exists():
         qs = [x.strip(" \t-•0123456789.)") for x in qf.read_text("utf-8-sig").splitlines()]
         qs = [x for x in qs if len(x) > 8 and not x.startswith("#")]
-        log(f"Câu hỏi thi thật trong {qf.name}: {len(qs)}")
+        log(f"Câu hỏi thi thật: {len(qs)}")
         tickets = ticket_cards(subject_folder, qs, idx, cache, cache_p)
     cards = gen_cards(subj_ru, lec, per, cache, cache_p)
-    hp = write_outputs(ed, subject_folder, tickets + cards)
-    log(f"\nXong: {len(tickets)} câu thi thật + {len(cards)} câu tự sinh.\n  {hp}\n  {hp.with_suffix('.tsv')} (Anki)"
-        f"\n  {hp.with_suffix('.md')}")
+    hp = write_outputs(ed, subject_folder, tickets + with_warnings(cards, lec))
+    log(f"\nXong: {len(tickets)} câu thi thật + {len(cards)} câu tự sinh. "
+        "Mở data\\exam: tệp .html để học, .tsv cho Anki, .md để đọc.")
     return hp
 
 

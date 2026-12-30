@@ -2,6 +2,7 @@
 transcript.py — đọc lại lời giảng theo mốc thời gian: bản gốc tiếng Nga + bản dịch tiếng Việt.
 
   Nguồn   : data\\lecture_out\\<môn>\\<bài>\\<bài>.segments.jsonl (chỉ đọc, không bao giờ sửa)
+  Bản sửa : <bài>.review.json, kết quả phiên âm lại: <bài>.retry.json (review.py)
   Bản dịch: <bài>.translation_vi.json cạnh đó, từng đoạn gắn với mã băm của đúng câu gốc đã dịch.
             Câu gốc đổi (vd sửa glossary) -> đoạn đó thành "chưa dịch", không ghép nhầm bản dịch cũ.
 
@@ -18,12 +19,18 @@ import re
 import threading
 from pathlib import Path
 
+import evidence
+import integrity
+import lecture_dates
 import lecture_tool as lt
+import progress
 import rag
+import review
 
 SUFFIX = ".segments.jsonl"
 GAP_SEC = 60            # khoảng trống dài hơn mức này được báo trên trang
 _IO = threading.Lock()  # Windows không thay được tệp đang có luồng khác đọc
+_WARNINGS: dict[tuple[str, str], tuple[str, ...]] = {}
 _CACHE: dict = {}       # {"last": (chữ ký, các đoạn)} — chỉ giữ bài đọc gần nhất
 STOP = threading.Event()
 STATE = {"id": "", "done": 0, "total": 0, "failed": 0}
@@ -84,10 +91,10 @@ def _digest(text: str) -> str:
 
 def _segments(data: Path, key: str, p: Path) -> list[dict]:
     gl = lt.load_glossary(data, _subject(key))
-    sig = (str(p), rag.file_sig(p), gl.sig if gl else "")
+    sig = (str(p), rag.file_sig(p), gl.sig if gl else "", review.signature(p))
     hit = _CACHE.get("last")
     if not hit or hit[0] != sig:
-        segs = [{"start": float(s["start"]), "end": float(s["end"]), "text": re.sub(r"\s+", " ", s["text"]).strip()}
+        segs = [{**s, "start": float(s["start"]), "end": float(s["end"]), "text": re.sub(r"\s+", " ", s["text"]).strip()}
                 for s in lt.load_segments(p, data, _subject(key))]
         hit = _CACHE["last"] = (sig, [s for s in segs if s["text"]])
     return hit[1]
@@ -118,11 +125,12 @@ def _save_tr(p: Path, items: dict) -> None:
 
 
 def lessons(data: Path) -> list[dict]:
-    out = []
+    out, dates = [], lecture_dates.book(data)
     for key, p in _files(data).items():
         doc, m = _stem(p), _meta(p)
-        dt = rag.doc_date(doc)
-        out.append({"id": key, "doc": doc, "subject": _subject(key), "date": rag.fmt_date(dt) if dt else "",
+        when = dates.info(doc, "lecture_out/" + key + SUFFIX)
+        dt = dates.date(doc, "lecture_out/" + key + SUFFIX)
+        out.append({"id": key, "doc": doc, "subject": _subject(key), "date": rag.fmt_date(dt) if dt else "", "date_status": when["status"],
                     "duration": m.get("duration"), "translated": _tr_path(p).exists()})
     return out
 
@@ -136,16 +144,81 @@ def load(data: Path, key: str) -> dict | None:
         items = _read_tr(p)
     except (OSError, ValueError):
         items, error = {}, "Không đọc được tệp bản dịch. Bản gốc không bị ảnh hưởng."
+    check, edit_error = _check(p, segs)
+    error = error or edit_error
     rows, prev = [], 0.0
     for n, s in enumerate(segs):
-        t = items.get(_digest(s["text"]))
+        src_id = _digest(s["text"])
+        t = items.get(src_id)
         t = t if isinstance(t, dict) else {}
-        rows.append({"n": n, **s, "vi": str(t.get("vi") or ""), "numbers": [str(x) for x in t["numbers"]] if isinstance(t.get("numbers"), list) else [],
+        vi = str(t.get("vi") or "")
+        rows.append({"n": n, **s, **check["rows"][n], "vi": vi,
+                     "numbers": _warnings(src_id, s["text"], vi) if vi else [],
                      "gap": round(s["start"] - prev) if s["start"] - prev > GAP_SEC else 0})
         prev = max(prev, s["end"])
     m = _meta(p)
     return {"id": key, "doc": _stem(p), "subject": _subject(key), "recorded_at": m.get("recorded_at"),
-            "duration": m.get("duration"), "rows": rows, "done": sum(bool(r["vi"]) for r in rows), "error": error}
+            "duration": m.get("duration"), "rows": rows, "done": sum(bool(r["vi"]) for r in rows), "error": error,
+            "holes": check["holes"], "removed": check["removed"], "tries": check["tries"], "measured": check["measured"],
+            "edit_error": edit_error}
+
+
+def _row_key(s: dict) -> tuple[float, float]:
+    """Mốc của đoạn máy mà dòng này thuộc về (một bản sửa có thể gồm nhiều dòng)."""
+    return tuple(s["patch"]) if s.get("patch") else integrity.key(s)
+
+
+def _seen(segs: list[dict], shown: list[dict]) -> dict[tuple, str]:
+    """Mã băm của đúng chữ đang hiện ở từng đoạn mà máy ghi là có lời. Bỏ một đoạn phải gửi kèm mã này."""
+    text: dict[tuple, list[str]] = {k: [] for k in review.speech_keys(shown)}
+    for s in segs:
+        if _row_key(s) in text:
+            text[_row_key(s)].append(s["text"])
+    return {k: _digest("\n".join(t)) for k, t in text.items() if t}
+
+
+def _check(p: Path, segs: list[dict]) -> tuple[dict, str]:
+    """Cờ kiểm tra cho từng dòng + các chỗ không có chữ + các câu đã bỏ + lần phiên âm lại gần nhất của mỗi đoạn."""
+    raw, act = lt.read_jsonl(p), integrity.load_levels(p)
+    machine = lt.clean_segments(raw)
+    by_key, seen, error = {integrity.key(s): s for s in raw}, _seen(segs, machine), ""
+    try:
+        done = review.in_use(raw, machine, review.patches(p))
+        tries = list({(x["start"], x["end"]): x for x in review.tries(p)}.values())      # lần gần nhất của mỗi đoạn
+    except (OSError, ValueError, KeyError, TypeError):
+        done, tries, error = {}, [], "Không đọc được tệp bản sửa. Bản gốc không bị ảnh hưởng, tệp hỏng được giữ nguyên."
+    rows, shown = [], []
+    for s in segs:
+        k = _row_key(s)
+        old = by_key.get(k)
+        if old is not None:
+            shown.append(old)
+        flags = integrity.segment_flags(old) if old is not None and k not in done else []
+        if old is not None and k not in done and lt.HALLUCINATION_RE.search(old["text"]):
+            flags.insert(0, "trimmed")
+        rows.append({"key": list(k), "flags": flags, "seen": seen.get(k, ""),
+                     "source": s.get("source", ""), "raw": old["text"] if old is not None and k in done else ""})
+    miss = [h for h in integrity.holes(raw, shown, _meta(p).get("duration"), act) if (h["start"], h["end"]) not in done]
+    gone = [{"start": k[0], "end": k[1], "text": by_key[k]["text"].strip()} for k, x in sorted(done.items())
+            if x["source"] == "removed" and k in by_key]
+    return {"rows": rows, "holes": miss, "removed": gone, "tries": tries, "measured": bool(act)}, error
+
+
+def save_review(data: Path, key: str, body: dict) -> dict:
+    """Lưu hoặc hoàn tác bản sửa một đoạn. ValueError: yêu cầu sai. OSError/tệp hỏng: không ghi gì."""
+    p = _files(data).get(key) if isinstance(key, str) else None
+    if not p:
+        raise LookupError("Không có bài này")
+    if "rows" not in body:                               # hoàn tác phải ghi rõ rows=null, không suy ra từ yêu cầu thiếu dữ liệu
+        raise ValueError("Thiếu nội dung bản sửa")
+    if body.get("source") == "removed" and body["rows"] is not None:
+        seen = _seen(_segments(data, key, p), lt.clean_segments(lt.read_jsonl(p)))
+        if body.get("seen") not in [v for k, v in seen.items() if list(k) == [body.get("start"), body.get("end")]]:
+            raise ValueError("Chữ của đoạn này đã đổi từ lúc bạn mở trang. Tải lại trang rồi kiểm tra lại.")
+    review.patches(p)
+    review.save(p, lt.read_jsonl(p), _meta(p).get("duration"), body.get("start"), body.get("end"),
+                body.get("rows"), body.get("source") or "manual")
+    return load(data, key)
 
 
 _KW = re.compile(r"^\| (.+?) \| (\d+) \| (\d+):(\d\d):(\d\d) \|$", re.M)
@@ -157,7 +230,11 @@ def summary(data: Path, key: str) -> dict | None:
     if not p:
         return None
     try:
-        d = json.loads(p.with_name(_stem(p) + ".summary.json").read_text("utf-8"))
+        sp = p.with_name(_stem(p) + ".summary.json")
+        rag.checked_source(data, sp.relative_to(data))
+        d = json.loads(sp.read_text("utf-8"))
+        if isinstance(d, dict) and not lt.summary_current(p, data, _subject(key), d):
+            return {"exists": False, "error": "Nguồn đã thay đổi. Tóm tắt cũ vẫn được giữ, cần xử lý lại bài."}
     except FileNotFoundError:
         return {"exists": False}
     except (OSError, ValueError):
@@ -192,16 +269,19 @@ def summary(data: Path, key: str) -> dict | None:
 
 
 def missing_numbers(src: str, vi: str) -> list[str]:
-    """Số viết bằng chữ số có trong câu gốc nhưng không thấy trong bản dịch (3,7 = 3.7)."""
-    nums = lambda s: [x.replace(",", ".") for x in re.findall(r"\d+(?:[.,]\d+)*", s)]
-    have = nums(vi)
-    out = []
-    for x in nums(src):
-        if x in have:
-            have.remove(x)
-        elif x not in out:
-            out.append(x)
-    return out
+    """Đối chiếu lại cả bản dịch cũ, không ghi lại tệp khi đọc."""
+    return _warnings(_digest(src), src, vi)
+
+
+def _warnings(src_id: str, src: str, vi: str) -> list[str]:
+    key = (src_id, _digest(vi))
+    saved = _WARNINGS.get(key)
+    if saved is None:
+        saved = tuple(evidence.translation_warnings(src, vi))
+        if len(_WARNINGS) >= 4096:
+            _WARNINGS.clear()
+        _WARNINGS[key] = saved
+    return list(saved)
 
 
 def clean_output(src: str, raw: str) -> str | None:
@@ -243,4 +323,5 @@ def translate(data: Path, key: str, only: int | None = None) -> dict:
         else:
             STATE["failed"] += 1
         STATE["done"] += 1
+        progress.report("translate", STATE["done"], STATE["total"])
     return dict(STATE)
