@@ -47,11 +47,28 @@ def _legacy_subject(data: Path, doc: str) -> str | None:
     subjects = set()
     out = data / "lecture_out"
     if _local(data, out) and out.is_dir():
-        if (out / doc).is_dir() or (out / (doc + ".meta.json")).is_file():
-            subjects.add("")
-        for d in out.iterdir():
-            if _local(out, d) and d.is_dir() and (d / doc).is_dir():
-                subjects.add(d.name)
+        # Chỉ so tên với mục có sẵn. Không ghép doc vào đường dẫn để thăm dò.
+        target = os.path.normcase(doc)
+        meta = os.path.normcase(doc + ".meta.json")
+        for entry in out.iterdir():
+            name = os.path.normcase(entry.name)
+            if not _local(out, entry):
+                if name in (target, meta):
+                    return None
+                continue
+            if name == meta and entry.is_file():
+                subjects.add("")
+            if not entry.is_dir():
+                continue
+            if name == target:
+                subjects.add("")
+            for child in entry.iterdir():
+                if os.path.normcase(child.name) != target:
+                    continue
+                if not _local(entry, child):
+                    return None
+                if child.is_dir():
+                    subjects.add(entry.name)
     audio = data / "lectures"
     if _local(data, audio):
         for p in _audio_files(audio, True):

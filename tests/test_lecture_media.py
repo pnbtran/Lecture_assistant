@@ -177,3 +177,40 @@ class LectureMediaTests(unittest.TestCase):
         self.lesson("A")
         self.put("lectures/A/nested/Lesson.wav")
         self.assertNotIn("audio", self.hit("A"))
+
+    def test_legacy_nested_output_without_audio_is_ambiguous(self):
+        self.put("lectures/A/Лекция [1].wav")
+        self.put("lecture_out/B/Лекция [1]/Лекция [1].segments.jsonl")
+        self.assertIsNone(app.audio_for("Лекция [1]"))
+
+    def test_legacy_root_metadata_conflicts_with_subject(self):
+        self.lesson("A")
+        self.put("lecture_out/Lesson.meta.json", {"audio": "Lesson.wav"})
+        self.assertIsNone(app.audio_for("Lesson"))
+
+    def test_legacy_no_path_probe_for_missing_name(self):
+        self.lesson("A")
+        original = Path.stat
+
+        def checked(path, *args, **kwargs):
+            if path.name in {"Missing", "Missing.meta.json"}:
+                self.fail("Không được dựng đường dẫn từ tên chưa đối chiếu")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "stat", checked):
+            self.assertIsNone(app.audio_for("Missing"))
+
+    def test_legacy_rejects_linked_match_before_access(self):
+        self.lesson("A")
+        suspect = self.put("lecture_out/B/Lesson/other").parent
+        original = Path.is_junction
+        is_dir = Path.is_dir
+
+        def guard(path):
+            if path == suspect:
+                self.fail("Không được truy cập thư mục liên kết")
+            return is_dir(path)
+
+        with (patch.object(Path, "is_junction", lambda p: p == suspect or original(p)),
+              patch.object(Path, "is_dir", guard)):
+            self.assertIsNone(app.audio_for("Lesson"))
