@@ -29,6 +29,7 @@ for _st in (sys.stdout, sys.stderr):
         pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lecture_settings
 import lecture_jobs  # noqa: E402
 import lecture_media  # noqa: E402
 import lecture_dates  # noqa: E402
@@ -279,14 +280,11 @@ SETTINGS_P = DATA / "settings.json"
 
 
 def settings() -> dict:
-    return lecture_jobs.read_settings(SETTINGS_P)
+    return lecture_settings.read_settings(SETTINGS_P)
 
 
 def save_settings(**kw) -> None:
-    s = {**settings(), **kw}
-    tmp = SETTINGS_P.with_suffix(".tmp")
-    tmp.write_text(json.dumps(s, ensure_ascii=False, indent=1), "utf-8")
-    os.replace(tmp, SETTINGS_P)
+    lecture_settings.update(SETTINGS_P, **kw)
 
 
 AUTO = {"last": "", "pending": 0}
@@ -693,7 +691,12 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json({"started": ok, "busy": not ok})
         if u.path == "/api/settings":
             if "auto_process" in body:
-                save_settings(auto_process=bool(body.get("auto_process")))
+                try:
+                    save_settings(auto_process=bool(body.get("auto_process")))
+                except (ValueError, RecursionError):
+                    return self._json({"error": "Cài đặt bị hỏng. Giữ nguyên tệp cũ."}, 409)
+                except OSError:
+                    return self._json({"error": "Không ghi được cài đặt."}, 500)
             return self._json(settings())
         if u.path == "/api/process":
             subject = str(body.get("subject") or "Строительная механика")

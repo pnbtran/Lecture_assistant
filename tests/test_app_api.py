@@ -56,6 +56,14 @@ class TestAppApi(unittest.TestCase):
         except Exception:
             return r.status, data
 
+    def test_settings_errors(self):
+        from unittest.mock import patch
+        for exc, code in ((ValueError, 409), (PermissionError, 500)):
+            with patch.object(app, "save_settings", side_effect=exc("private-detail")):
+                st, out = self.req("POST", "/api/settings", {"auto_process": False})
+            self.assertEqual(st, code)
+            self.assertNotIn("private-detail", out["error"])
+
     def test_no_implicit_save(self):
         path = self.idx / "lecture_history.jsonl"
         before = path.read_bytes() if path.exists() else None

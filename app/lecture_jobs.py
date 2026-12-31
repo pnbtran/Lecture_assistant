@@ -2,19 +2,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from collections.abc import Callable
 from pathlib import Path
 
+from lecture_settings import read_settings
+
 EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma", ".mp4", ".mkv", ".webm", ".mov"}
-
-
-def read_settings(path: Path) -> dict:
-    try:
-        return {"auto_process": True, **json.loads(path.read_text("utf-8"))}
-    except Exception:
-        return {"auto_process": True}
 
 
 def build_index(data: Path, index: Path) -> None:
