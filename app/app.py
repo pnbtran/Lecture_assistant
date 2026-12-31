@@ -29,7 +29,9 @@ for _st in (sys.stdout, sys.stderr):
         pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import boards  # noqa: E402
+import lecture_settings
+import lecture_jobs  # noqa: E402
+import lecture_media  # noqa: E402
 import lecture_dates  # noqa: E402
 import progress  # noqa: E402
 import integrity  # noqa: E402
@@ -56,8 +58,6 @@ SEC_HEADERS = {
 }
 DATA = rag.default_data_dir()
 INDEX = rag.default_index_dir(DATA)
-AUDIO_EXT = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma", ".mp4", ".webm"}
-
 LLM_LOCK = threading.Lock()          # Ollama + 8 GB VRAM: mỗi lúc chỉ chạy 1 việc
 JOB = {"running": False, "name": "", "log": [], "started": 0.0, "ok": None, "lesson": ""}
 TASK: dict = {}                      # kết quả "Phân tích đề" gần nhất (đã đổi sang dạng gửi cho web)
@@ -68,45 +68,34 @@ PENDING: dict[str, dict] = {}        # câu trả lời đang chờ kiểm tra c
 # Tìm file gốc cho trích dẫn
 # --------------------------------------------------------------------------- #
 
-def audio_for(doc: str) -> Path | None:
-    """doc = tên bài (stem) -> file audio trong data\\lectures (đọc meta.json nếu có)."""
-    lo = DATA / "lecture_out"
-    want = os.path.normcase(f"{doc}.meta.json")    # so khớp tên chính xác, không dùng doc làm mẫu glob (ký tự lạ/NUL)
-    meta = next((p for p in lo.rglob("*.meta.json") if os.path.normcase(p.name) == want), None) if lo.is_dir() else None
-    name = None
-    if meta:
-        try:
-            name = json.loads(meta.read_text("utf-8")).get("audio")
-        except Exception:
-            name = None
-    lec = DATA / "lectures"
-    if not lec.is_dir():
-        return None
-    for p in lec.rglob("*"):
-        if p.is_file() and p.suffix.lower() in AUDIO_EXT and (p.name == name or p.stem == doc):
-            return p
-    return None
+def audio_for(doc: str, subject: str = "", source: str = "") -> Path | None:
+    lesson = lecture_media.resolve(DATA, doc, subject, source)
+    return lesson.audio() if lesson else None
 
 
-_BOARDS: dict[str, tuple] = {}
+_BOARDS: dict[Path, tuple] = {}
 
 
-def boards_for(doc: str) -> list[dict]:
-    """Ảnh chụp bảng của một bài (từ <bài>.boards.json), đọc lại khi file thay đổi."""
-    lo = DATA / "lecture_out"
-    p = next(iter(lo.rglob(f"{doc}.boards.json")), None) if lo.is_dir() else None
-    if not p:
-        return []
-    sig = rag.file_sig(p)
-    hit = _BOARDS.get(doc)
-    if hit and hit[0] == sig:
-        return hit[1]
+def boards_for(lesson: lecture_media.Lesson) -> list[dict]:
+    """Cache theo đường dẫn đầy đủ, kể cả khi hai môn có cùng tên bài."""
     try:
-        photos = json.loads(p.read_text("utf-8")).get("photos", [])
-    except Exception:
-        photos = []
-    _BOARDS[doc] = (sig, photos)
-    return photos
+        p = lesson.sidecar(".boards.json")
+        if not p:
+            return []
+        sig = rag.file_sig(p)
+        hit = _BOARDS.get(p)
+        if not hit or hit[0] != sig:
+            row = json.loads(p.read_text("utf-8"))
+            if not isinstance(row, dict) or row.get("lecture", lesson.doc) != lesson.doc:
+                return []
+            photos = row.get("photos")
+            if not isinstance(photos, list):
+                return []
+            hit = _BOARDS[p] = (sig, photos)
+        return [ph for ph in hit[1] if isinstance(ph, dict)
+                and type(ph.get("t")) in (int, float) and lesson.photo(ph.get("file"))]
+    except (OSError, ValueError):
+        return []
 
 
 def media_url(rel: str) -> str:
@@ -176,14 +165,18 @@ def source_payload(c: dict, n: int) -> dict:
     d["date_status"] = c.get("date_status", "")
     if c["kind"] in ("lecture", "summary", "board") and c.get("start") is not None:
         d["start"] = float(c["start"])
-        a = audio_for(c["doc"])
+        lesson = lecture_media.resolve(DATA, c["doc"], d["subject"], c.get("file", ""))
+        if not lesson:
+            return d
+        d["subject"] = lesson.subject
+        a = lesson.audio()
         if a:
             d["audio"] = audio_url(a)
-        if c["kind"] == "board" and c.get("image"):
+        if c["kind"] == "board" and lesson.photo(c.get("image")):
             d["images"] = [{"url": media_url(c["image"]), "t": float(c["start"])}]
         elif c["kind"] == "lecture":                   # ảnh bảng chụp trong lúc thầy nói đoạn này (+ 5 phút sau)
             st, en = float(c["start"]), float(c.get("end") or c["start"])
-            d["images"] = [{"url": media_url(ph["file"]), "t": ph["t"]} for ph in boards_for(c["doc"])
+            d["images"] = [{"url": media_url(ph["file"]), "t": ph["t"]} for ph in boards_for(lesson)
                            if ph.get("t") is not None and st - 60 <= ph["t"] <= en + 300][:4]
     if c["kind"] in ("pdf", "table", "note"):
         rel = c.get("file", "")
@@ -261,44 +254,16 @@ def run_job(name: str, fn) -> bool:
 
 
 def job_index():
-    import argparse
-    boards.run(DATA)                 # ghép ảnh chụp bảng mới (nếu có) trước khi làm chỉ mục
-    rag.cmd_index(argparse.Namespace(data=str(DATA), index=str(INDEX), rebuild=False))
+    lecture_jobs.build_index(DATA, INDEX)
+
+
+def _clear_lesson() -> None:
+    JOB["lesson"] = ""
 
 
 def job_lectures(subject: str, lang: str, pending: list[Path] | None = None):
-    import argparse
-    lec = DATA / "lectures"
-    exts = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma", ".mp4", ".mkv", ".webm", ".mov"}
-    # Watcher đã lọc tệp chưa chép xong. Không quét lại cả kho khi có một bài mới.
-    candidates = lec.rglob("*") if pending is None else pending
-    files = sorted(p for p in candidates if p.is_relative_to(lec) and p.is_file() and p.suffix.lower() in exts)
-    a = argparse.Namespace(
-        out=str(DATA / "lecture_out"), subject=subject, lang=lang, model="large-v3", device="auto",
-        compute_type="auto", beam_size=None, threads=0, model_dir=os.environ.get("LECTURE_TOOL_MODEL_DIR"),
-        prompt=None, terms=None, keywords=30, llm="ollama", llm_model=None, chunk_min=10, chunk_chars=12000,
-        force=False, batch_size=8, normalize=False, no_vad=False, vad_threshold=0.25, no_preemph=False,
-        strict_conf=False)
-    failed = False
-    for i, p in enumerate(files, 1):
-        progress.report("lesson", i, len(files))
-        try:
-            rag.checked_source(DATA, p.relative_to(DATA))
-            lt.process(p, a)
-        except Exception as e:
-            failed = True
-            print(f"[!] Lỗi với bài {i}: {type(e).__name__}")
-    lt._MODEL_CACHE.clear()          # trả VRAM cho Ollama
-    JOB["lesson"] = ""
-    if settings().get("assignments_auto", True):         # v2.15: quét yêu cầu của giảng viên (luật, vài giây)
-        try:
-            assignments.scan(DATA)
-        except Exception as e:
-            failed = True
-            print(f"[!] Quét nhiệm vụ lỗi: {type(e).__name__}")
-    job_index()
-    if failed:
-        raise RuntimeError("Một phần công việc chưa hoàn tất. Các bài đã xong vẫn được giữ.")
+    lecture_jobs.run(DATA, subject, lang, pending, settings=settings, reindex=job_index,
+                     on_transcribed=_clear_lesson)
 
 
 def process_manual(subject: str, lang: str) -> None:
@@ -315,17 +280,11 @@ SETTINGS_P = DATA / "settings.json"
 
 
 def settings() -> dict:
-    try:
-        return {"auto_process": True, **json.loads(SETTINGS_P.read_text("utf-8"))}
-    except Exception:
-        return {"auto_process": True}
+    return lecture_settings.read_settings(SETTINGS_P)
 
 
 def save_settings(**kw) -> None:
-    s = {**settings(), **kw}
-    tmp = SETTINGS_P.with_suffix(".tmp")
-    tmp.write_text(json.dumps(s, ensure_ascii=False, indent=1), "utf-8")
-    os.replace(tmp, SETTINGS_P)
+    lecture_settings.update(SETTINGS_P, **kw)
 
 
 AUTO = {"last": "", "pending": 0}
@@ -339,12 +298,7 @@ def lesson_audio(key: str) -> Path | None:
     p = transcript._files(DATA).get(key)
     if not p:
         return None
-    subj, name = transcript._subject(key), transcript._meta(p).get("audio")
-    if isinstance(name, str) and name:
-        a = safe_under(DATA / "lectures", f"{subj}/{name}" if subj else name)
-        if a:
-            return a
-    return audio_for(transcript._stem(p))
+    return audio_for(transcript._stem(p), transcript._subject(key), p.relative_to(DATA).as_posix())
 
 
 def job_retry(key: str, start: float, end: float) -> None:
@@ -737,7 +691,12 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             return self._json({"started": ok, "busy": not ok})
         if u.path == "/api/settings":
             if "auto_process" in body:
-                save_settings(auto_process=bool(body.get("auto_process")))
+                try:
+                    save_settings(auto_process=bool(body.get("auto_process")))
+                except (ValueError, RecursionError):
+                    return self._json({"error": "Cài đặt bị hỏng. Giữ nguyên tệp cũ."}, 409)
+                except OSError:
+                    return self._json({"error": "Không ghi được cài đặt."}, 500)
             return self._json(settings())
         if u.path == "/api/process":
             subject = str(body.get("subject") or "Строительная механика")
@@ -838,7 +797,8 @@ fetch("/session",{method:"POST",headers:{"Content-Type":"application/json"},body
             subj = None if subj in (None, "", "__all__") else ("" if subj == "(chung)" else subj)
             rows = assignments.list_tasks(DATA, subj, one("status"), one("completion"), one("due"))
             for r in rows:
-                a = audio_for(r["lecture_id"]) if r.get("lecture_id") else None
+                a = (audio_for(r["lecture_id"], r.get("subject") or "", r.get("source_doc") or "")
+                     if r.get("lecture_id") else None)
                 if a and r.get("ts_start") is not None:
                     r["audio"] = "/media/lectures/" + urllib.parse.quote(
                         str(a.relative_to(DATA / "lectures")).replace("\\", "/"))

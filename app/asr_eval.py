@@ -274,9 +274,8 @@ def run(data: Path, names: list[str], repeat: int = 1, log=print) -> dict:
     cases = [c for c in cases if not c["problem"]]
     if not cases:
         raise SystemExit("\n".join(["Không có ca nào dùng được trong data/eval/asr."] + skipped(excluded)))
-    rt.free_gpu()
     args, rows, wavs, warm = rt.default_args(), [], {}, False
-    with runinfo.ResourceMonitor() as mon:
+    with rt.retry_session(), runinfo.ResourceMonitor() as mon:
         model, device = lt.get_model(args)
         for i, c in enumerate(cases, 1):
             if c["audio"] not in wavs:
@@ -301,7 +300,6 @@ def run(data: Path, names: list[str], repeat: int = 1, log=print) -> dict:
                                  "seconds": got["seconds"], "vram_mb": vram, "rows": got["rows"], **score(c, got["rows"])})
             log(f"  xong ca {i}/{len(cases)}")
         model = None
-    rt.release()
     cases = [c for c in cases if c["id"] not in {x["case"] for x in excluded}]
     done = [n for n in names if any(r["variant"] == n for r in rows)]
     common = set.intersection(*({r["case"] for r in rows if r["variant"] == n} for n in done)) if done else set()

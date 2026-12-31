@@ -10,11 +10,12 @@ Căn cứ các ngưỡng: docs/TRANSCRIPTION_AUDIT.md, mục Hiệu chỉnh.
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 import zlib
 from pathlib import Path
+
+from safe_files import write_json
 
 SR = 16000
 SPARSE_CPS, SPARSE_MIN = 3.0, 10.0       # ít hơn 3 ký tự/giây trong đoạn dài từ 10 s
@@ -88,12 +89,6 @@ def ratio(act: str, start: float, end: float) -> float | None:
 
 def levels_path(seg_path: Path) -> Path:
     return seg_path.with_name(seg_path.name[:-len(".segments.jsonl")] + ".levels.json")
-
-
-def write_json(path: Path, obj) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), "utf-8")
-    os.replace(tmp, path)
 
 
 def save_levels(seg_path: Path, duration: float, act: str) -> None:
@@ -170,12 +165,16 @@ def main() -> None:
     import lecture_tool as lt
     import rag
     import transcript
-    import app
+    import lecture_media
     argparse.ArgumentParser(description="Đo âm lượng và đếm đoạn cần kiểm tra. Không gọi model, không sửa bản gốc.").parse_args()
     data = rag.default_data_dir()
     for i, (k, p) in enumerate(transcript._files(data).items(), 1):
         act = load_levels(p)
-        audio = app.audio_for(transcript._stem(p)) if not act else None
+        audio = None
+        if not act:
+            lesson = lecture_media.resolve(data, transcript._stem(p), transcript._subject(k),
+                                           p.relative_to(data).as_posix())
+            audio = lesson.audio() if lesson else None
         if audio:
             from faster_whisper import decode_audio
             wav = decode_audio(str(audio), sampling_rate=SR)

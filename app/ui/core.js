@@ -274,7 +274,17 @@ $("btnTask").onclick=()=>{const d=$("doc").value;$("err").textContent="";
   job("/api/task",{doc:d,subject:$("subj").value,check:$("check").checked})};
 $("subj").onchange=()=>{try{localStorage.setItem("ra_subj",$("subj").value)}catch(e){}status()};
 $("btnExam").onclick=()=>{const s=$("subj").value;if(!s||s==="__all__"||s==="(chung)"){alert("Chọn một môn ở ô “Môn” trước.");return}job("/api/exam",{subject:s})};
-$("auto").onchange=async e=>{await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({auto_process:e.target.checked})});status()};
+$("auto").onchange=async e=>{
+  const box=e.target, wanted=box.checked;
+  box.disabled=true;
+  try{
+    const r=await fetch("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({auto_process:wanted})});
+    const data=await r.json();
+    if(!r.ok){box.checked=!wanted;alert(data.error||"Không lưu được cài đặt.")}
+    else box.checked=data.auto_process;
+  }catch{box.checked=!wanted;alert("Không xác nhận được cài đặt.")}
+  finally{box.disabled=false;status()}
+};
 $("btnProc").onclick=()=>{const s=prompt("Bài nằm trong thư mục môn sẽ tự lấy tên môn theo thư mục.\nTên môn (tiếng Nga) cho các bài nằm thẳng trong data\\lectures:","Строительная механика");if(s!==null)job("/api/process",{subject:s,lang:$("lang").value})};
 async function loadHist(){try{const h=await (await fetch("/api/history")).json();
   $("hist").innerHTML=h.length?h.slice(0,15).map(x=>`<div data-q="${esc(x.question)}" title="${esc(x.time)}">${esc(x.question)}</div>`).join(""):'<span class="muted">Câu hỏi bạn chọn lưu sẽ xuất hiện ở đây.</span>'}catch(e){}}
