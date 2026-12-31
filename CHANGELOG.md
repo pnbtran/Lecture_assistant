@@ -1,5 +1,13 @@
 # Lịch sử thay đổi — Trợ lý bài giảng
 
+## Bảo trì II · PR #18 · chưa gắn thẻ phát hành
+
+- Đối chiếu môn và tài liệu khi tìm nguồn bài giảng. Kiểm tra đường dẫn cũ trước khi dùng.
+- Dùng chung quy tắc tài liệu và quy trình phiên âm cho web và Watcher. Tập trung quản lý vòng đời Whisper và giải phóng tài nguyên khi kết thúc phiên.
+- Ghi JSON qua tệp tạm. Tuần tự hóa cập nhật cài đặt trong cùng tiến trình và báo lỗi khi lưu thất bại.
+- Kiểm tra tên môi trường LaTeX và đối chiếu cặp mở, đóng khi dựng MathML.
+- Thêm kiểm thử hồi quy và kiểm tra quan hệ phụ thuộc giữa các mô-đun. Xem [kết quả vận hành](docs/STABILIZATION.md).
+
 ## Bảo trì 30/12/2026 · bản thử trên nền v2.17.2-dev
 
 - Tách giao diện, thuật ngữ, quy tắc nhiệm vụ, BM25 và trích dẫn. Giữ điểm vào và định dạng dữ liệu hiện có.
