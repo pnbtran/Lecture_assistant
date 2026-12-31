@@ -3,7 +3,7 @@ lecture_dates.py — NGÀY của từng bài giảng, có nguồn gốc rõ ràn
 
 Ba nguồn, ưu tiên từ trên xuống:
   1. data\\lecture_dates.json   do bạn khai: {"11. 11 динамика": "2026-11-11", ...}   -> basis "declared"
-  2. tên file (rag.doc_date)    '27.11 динамика', '261204_динамика'                    -> basis "filename"
+  2. tên file (doc_date)    '27.11 динамика', '261204_динамика'                    -> basis "filename"
   3. metadata audio (meta.json 'recorded_at', đổi sang giờ máy)                       -> basis "recorded"
 
 Nếu (2) và (3) cùng có mà KHÁC ngày -> trạng thái "conflict", ngày = None (không tự chọn), cho tới khi bạn khai ở (1).
@@ -22,6 +22,8 @@ import re
 import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from document_rules import SKIP_DIR, doc_date
 
 FILE = "lecture_dates.json"
 _LOCK = threading.Lock()
@@ -61,8 +63,7 @@ def resolve(doc: str, meta: dict | None, declared: dict | None = None, filename_
         except ValueError:
             pass
     if filename_date is None:
-        import rag
-        filename_date = rag.doc_date(doc)
+        filename_date = doc_date(doc)
     rec = _recorded_local(meta or {})
     cand = {"filename": filename_date.isoformat() if filename_date else None,
             "recorded": rec.isoformat() if rec else None}
@@ -110,7 +111,6 @@ def declared_for(declared: dict, subject: str, doc: str) -> dict:
 
 def table(data: Path) -> list[dict]:
     """Bảng ngày của mọi bài đã phiên âm (để xem/khai báo khi mâu thuẫn). Bỏ thư mục thử nghiệm như chỉ mục."""
-    import rag
     declared = load_json(data / FILE)
     out = []
     lo = data / "lecture_out"
@@ -119,7 +119,7 @@ def table(data: Path) -> list[dict]:
     for meta_p in sorted(lo.rglob("*.meta.json")):
         doc = meta_p.name[:-len(".meta.json")]
         rel = meta_p.relative_to(lo).parts
-        if any(rag.SKIP_DIR.match(x) for x in rel[:-1]):
+        if any(SKIP_DIR.match(x) for x in rel[:-1]):
             continue
         subject = rel[0] if len(rel) > 2 else ""
         meta = load_json(meta_p)
