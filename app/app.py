@@ -29,7 +29,7 @@ for _st in (sys.stdout, sys.stderr):
         pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import boards  # noqa: E402
+import lecture_jobs  # noqa: E402
 import lecture_media  # noqa: E402
 import lecture_dates  # noqa: E402
 import progress  # noqa: E402
@@ -253,44 +253,16 @@ def run_job(name: str, fn) -> bool:
 
 
 def job_index():
-    import argparse
-    boards.run(DATA)                 # ghép ảnh chụp bảng mới (nếu có) trước khi làm chỉ mục
-    rag.cmd_index(argparse.Namespace(data=str(DATA), index=str(INDEX), rebuild=False))
+    lecture_jobs.build_index(DATA, INDEX)
+
+
+def _clear_lesson() -> None:
+    JOB["lesson"] = ""
 
 
 def job_lectures(subject: str, lang: str, pending: list[Path] | None = None):
-    import argparse
-    lec = DATA / "lectures"
-    exts = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma", ".mp4", ".mkv", ".webm", ".mov"}
-    # Watcher đã lọc tệp chưa chép xong. Không quét lại cả kho khi có một bài mới.
-    candidates = lec.rglob("*") if pending is None else pending
-    files = sorted(p for p in candidates if p.is_relative_to(lec) and p.is_file() and p.suffix.lower() in exts)
-    a = argparse.Namespace(
-        out=str(DATA / "lecture_out"), subject=subject, lang=lang, model="large-v3", device="auto",
-        compute_type="auto", beam_size=None, threads=0, model_dir=os.environ.get("LECTURE_TOOL_MODEL_DIR"),
-        prompt=None, terms=None, keywords=30, llm="ollama", llm_model=None, chunk_min=10, chunk_chars=12000,
-        force=False, batch_size=8, normalize=False, no_vad=False, vad_threshold=0.25, no_preemph=False,
-        strict_conf=False)
-    failed = False
-    for i, p in enumerate(files, 1):
-        progress.report("lesson", i, len(files))
-        try:
-            rag.checked_source(DATA, p.relative_to(DATA))
-            lt.process(p, a)
-        except Exception as e:
-            failed = True
-            print(f"[!] Lỗi với bài {i}: {type(e).__name__}")
-    lt._MODEL_CACHE.clear()          # trả VRAM cho Ollama
-    JOB["lesson"] = ""
-    if settings().get("assignments_auto", True):         # v2.15: quét yêu cầu của giảng viên (luật, vài giây)
-        try:
-            assignments.scan(DATA)
-        except Exception as e:
-            failed = True
-            print(f"[!] Quét nhiệm vụ lỗi: {type(e).__name__}")
-    job_index()
-    if failed:
-        raise RuntimeError("Một phần công việc chưa hoàn tất. Các bài đã xong vẫn được giữ.")
+    lecture_jobs.run(DATA, subject, lang, pending, settings=settings, reindex=job_index,
+                     on_transcribed=_clear_lesson)
 
 
 def process_manual(subject: str, lang: str) -> None:
@@ -307,10 +279,7 @@ SETTINGS_P = DATA / "settings.json"
 
 
 def settings() -> dict:
-    try:
-        return {"auto_process": True, **json.loads(SETTINGS_P.read_text("utf-8"))}
-    except Exception:
-        return {"auto_process": True}
+    return lecture_jobs.read_settings(SETTINGS_P)
 
 
 def save_settings(**kw) -> None:
