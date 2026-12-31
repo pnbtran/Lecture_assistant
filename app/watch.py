@@ -23,8 +23,9 @@ for _st in (sys.stdout, sys.stderr):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lecture_tool as lt  # noqa: E402
+import lecture_jobs  # noqa: E402
 
-EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma", ".mp4", ".mkv", ".webm", ".mov"}
+EXTS = lecture_jobs.EXTS
 _LOCKS = {}  # giữ handle, hệ điều hành tự nhả nếu tiến trình bị đóng
 
 
@@ -88,12 +89,12 @@ def release_lock(data: Path) -> None:
 
 def main() -> None:
     import argparse
-    import app                                    # dùng đúng chuỗi xử lý của web (phiên âm -> tóm tắt -> chỉ mục)
+    import rag
     ap = argparse.ArgumentParser(description="Tự phiên âm ghi âm mới trong data\\lectures")
     ap.add_argument("--once", action="store_true", help="xử lý những gì đang có rồi thoát")
     ap.add_argument("--every", type=int, default=60, help="giây giữa hai lần nhìn thư mục")
     a = ap.parse_args()
-    data = app.DATA
+    data = rag.default_data_dir()
     print("Theo dõi data\\lectures — thả file ghi âm vào thư mục môn, chép xong ~2 phút sẽ tự xử lý.")
     print("Đóng cửa sổ này để dừng.\n")
     while True:
@@ -101,7 +102,7 @@ def main() -> None:
         if new and take_lock(data):
             try:
                 print(time.strftime("%H:%M ") + f"Có {len(new)} ghi âm mới.")
-                app.job_lectures("Строительная механика", "vi", pending=new)
+                lecture_jobs.run(data, "Строительная механика", "vi", pending=new)
             except Exception as e:
                 print(f"[!] Lỗi: {type(e).__name__}")
             finally:
