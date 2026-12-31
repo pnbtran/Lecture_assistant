@@ -36,6 +36,7 @@ for _st in (sys.stdout, sys.stderr):
         pass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lecture_media
 import lecture_tool as lt  # noqa: E402
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".webp"}
@@ -140,16 +141,11 @@ def ocr_photo(p: Path) -> str:
 
 def find_lecture(data: Path, subject: str, lecture: str) -> tuple[Path | None, Path | None]:
     """-> (thư mục kết quả của bài, file audio gốc)."""
-    out = data / "lecture_out" / subject / lecture if subject else data / "lecture_out" / lecture
-    if not out.is_dir():
-        hits = [p for p in (data / "lecture_out").rglob(lecture) if p.is_dir()]
-        out = hits[0] if hits else None
-    audio = None
-    lec = data / "lectures"
-    if lec.is_dir():
-        audio = next((p for p in lec.rglob("*") if p.is_file() and p.stem == lecture
-                      and p.suffix.lower() in {".m4a", ".mp3", ".wav", ".ogg", ".opus", ".aac", ".flac", ".mp4"}), None)
-    return out, audio
+    # Thư mục ảnh không có môn chỉ thuộc bài nằm trực tiếp dưới lecture_out.
+    item = lecture_media.scoped(data, subject, lecture)
+    if not item or not item.output.is_dir():
+        return None, None
+    return item.output, item.audio()
 
 
 def process_folder(data: Path, folder: Path, ocr: bool = False) -> str:
