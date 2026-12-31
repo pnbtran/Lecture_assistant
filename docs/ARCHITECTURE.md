@@ -1,6 +1,6 @@
 # Kiến trúc Lecture Assistant · v2.17.2-dev
 
-Bản bảo trì 30/12/2026. Xem [kết quả đo và cách phục hồi](STABILIZATION.md) và [chính sách dự án](security/SECURITY_POLICY.md). Những nhận xét về v2.12 trong báo cáo cũ có thể đã lỗi thời.
+Bản bảo trì 31/12/2026. Xem [kết quả đo và cách phục hồi](STABILIZATION.md) và [chính sách dự án](security/SECURITY_POLICY.md). Những nhận xét về v2.12 trong báo cáo cũ có thể đã lỗi thời.
 
 ## Bắt đầu đọc mã
 
@@ -14,6 +14,30 @@ Bản bảo trì 30/12/2026. Xem [kết quả đo và cách phục hồi](STABIL
 | Hỏi đáp | `rag.answer` | `citations.py` tách nhận định và tìm câu trích. `verification.py` phân loại. `evidence.py` kiểm tra dấu, đơn vị và biểu thức cùng `quantities.py` |
 | Dịch, thẻ | `transcript.py`, `study.py` | Cảnh báo dịch tính lại từ hai văn bản. Thẻ đã lưu vẫn mở được khi tóm tắt cũ hết hạn |
 | Nhiệm vụ | `assignments.py` | `assignment_rules.py` nhận diện, phân loại và tính hạn. `assignments.connect` từ chối schema mới hơn trước khi tạo bảng |
+
+## Bảo trì sau II.1–II.6
+
+| Câu hỏi | Đọc ở đâu | Điều cần giữ |
+|---|---|---|
+| Hai môn có bài trùng tên? | `lecture_media.resolve`, `app.source_payload`, `boards.py`, `integrity.py` | Dùng môn, tên bài và nguồn. Nếu còn nhiều ứng viên thì yêu cầu làm rõ nguồn trước khi gắn âm thanh hoặc ảnh. Liên kết cũ không được sửa tự động. |
+| Ngày được lấy từ đâu? | `document_rules.py`, `lecture_dates.py` | Quy tắc tên tệp và thư mục dùng chung nằm trong `document_rules`. Xử lý ngày không cần nạp RAG. |
+| Web và Watcher gọi gì? | `lecture_jobs.run` và `build_index` | Bên gọi giữ khóa. Danh sách trống xử lý 0 bài, còn `pending=None` quét cả kho. Giao diện nhận tiến độ qua `progress`. |
+| Lưu cài đặt bị lỗi? | `lecture_settings.py`, `safe_files.py` | Đọc lỗi dùng mặc định. Lưu từ web trả 409 nếu cấu hình hỏng, 500 nếu lỗi I/O. Giữ bản cũ và kiểm tra trước khi sửa. Khóa đọc–sửa–ghi chỉ áp dụng trong một tiến trình. |
+| Khi nào nhả Whisper? | `lecture_tool.model_session`, `release_model`, `retranscribe.retry_session` | Dọn cache khi thoát phiên hoặc trước lúc tóm tắt bằng Ollama. Khóa model trong tiến trình khác với khóa tệp của Watcher. CUDA có thể còn giữ bộ nhớ. |
+
+## Kiểm tra trước khi tách module
+
+Từ thư mục gốc, dùng Python 3.12 của dự án trong PowerShell.
+
+```powershell
+& $py -B -m unittest discover -s tests -p test_architecture.py
+```
+
+- Kiểm tra tĩnh các tệp Python trực tiếp trong `app/`. Không nạp model hay mở web. Import trong nhánh điều kiện, khối try và thân lớp được tính trước khi gọi hàm. Không phân tích import động, package con hoặc các hàm được gọi lúc khởi tạo.
+- Không cho phép vòng import cấp module. Khi báo lỗi, lần theo chuỗi module trong thông báo. Tách quy tắc chung hoặc truyền hàm xử lý từ bên gọi. Không để module nghiệp vụ nạp `app.py`, kể cả trong hàm.
+- Mốc II.6 có 44 module, 75 quan hệ import ngoài hàm và 122 quan hệ khi tính cả trong hàm. Mỗi cặp có hướng chỉ tính một lần. Bộ test không giới hạn số module.
+- Có 18 quan hệ thuộc vòng khi tính cả import trong hàm. Năm cặp hai chiều còn lại là `ablation ↔ eval`, `integrity ↔ lecture_tool`, `integrity ↔ transcript`, `lecture_tool ↔ review` và `lecture_tool ↔ terms`. Các cạnh của vòng dài hơn cũng được kiểm tra trong `KNOWN` của `tests/test_architecture.py`.
+- Nếu tách thành công, xóa đúng các cạnh đã hết thuộc vòng khỏi `KNOWN` trong cùng thay đổi. Nếu có cạnh mới, kiểm tra trách nhiệm của hai module trước khi duyệt. Sau đó chạy toàn bộ kiểm thử và kiểm tra phục hồi.
 
 ## Dữ liệu cần giữ
 
