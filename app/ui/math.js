@@ -16,12 +16,12 @@ function texToMath(src,block){
   const arg=()=>{ws();if(i>=T.length)throw Error("thiếu đối số");if(T[i]==="{"){i++;const k=list(t=>t==="}");if(T[i]!=="}")throw Error("thiếu }");i++;return row(k)}return atom()};
   const word=w=>{w=w.trim();return GREEK[w]?mel("mi",GREEK[w]):MFUN.has(w)?mel("mi",w):null};
   function delim(){ws();let d=T[i++]||"";if(d[0]==="\\")d=MOPS[d.slice(1)]||({"\\{":"{","\\}":"}","\\|":"‖"})[d]||"";return d==="."?"":d}
-  function table(env){
+  function table(env,name){
     const rows=[[]];
     for(;;){
       const k=list(t=>t==="&"||t==="\\\\"||t==="\\end");rows[rows.length-1].push(mel("mtd",k));
       const t=T[i++];if(t==="&")continue;if(t==="\\\\"){rows.push([]);continue}
-      if(t==="\\end"){raw();break}throw Error("thiếu \\end");
+      if(t==="\\end"){if(raw()!==name)throw Error("sai tên môi trường");break}throw Error("thiếu \\end");
     }
     const last=rows[rows.length-1];if(rows.length>1&&last.length===1&&!last[0].childNodes.length)rows.pop();
     const tb=mel("mtable",rows.map(r=>mel("mtr",r)),env==="cases"||env.startsWith("align")?{columnalign:"left"}:{});
@@ -49,7 +49,14 @@ function texToMath(src,block){
         const a=delim(),k=list(x=>x==="\\right");if(T[i]!=="\\right")throw Error("thiếu \\right");i++;const b=delim(),o={stretchy:"true"};
         return mel("mrow",[...(a?[mel("mo",a,o)]:[]),...k,...(b?[mel("mo",b,o)]:[])]);
       }
-      if(c==="begin"){const env=raw().replace("*","");if(env==="array"){ws();if(T[i]==="{")raw()}return table(env)}
+      if(c==="begin"){
+        const name=raw();
+        const match=/^([A-Za-z]+)\*?$/.exec(name);
+        if(!match||match[0]!==name)throw Error("tên môi trường không hợp lệ");
+        const env=match[1];
+        if(env==="array"){ws();if(T[i]==="{")raw()}
+        return table(env,name);
+      }
       if(c==="quad"||c==="qquad")return mel("mspace",[],{width:c==="quad"?"1em":"2em"});
       if(",:; ".includes(c))return mel("mspace",[],{width:".2em"});
       if(c==="!")return mel("mrow",[]);
