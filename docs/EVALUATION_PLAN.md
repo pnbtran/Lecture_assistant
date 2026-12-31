@@ -1,5 +1,7 @@
 # Kế hoạch đánh giá — Lecture Assistant (từ v2.13)
 
+Xem [kết quả đo 30/12/2026](STABILIZATION.md). Phân biệt ca nháp, ca có bản chép tay và lượt dùng chung đầu ra model. Chỉ chấm WER/CER khi có bản đối chiếu đã duyệt.
+
 Mục tiêu: mọi thay đổi (model, prompt, glossary, truy xuất, kiểm chứng) được so **trước/sau** trên cùng bộ câu hỏi,
 cùng chỉ mục, có ghi cấu hình, và chỉ được coi là “tốt hơn” khi có bằng chứng thống kê.
 
@@ -82,7 +84,9 @@ dao động của bước dịch. Kết quả lưu `data/eval/results/<giờ>-ab
 - Bộ ca tổng hợp trong `tests/test_assignments.py` đo hành vi trên câu viết sẵn (phủ định, câu hỏi, đổi hạn…) —
   **không** phản ánh hiệu năng trên ghi âm thật.
 
-## 8. Những gì chưa đo được tại thời điểm bàn giao
+## 8. Những gì chưa đo được tại thời điểm bàn giao ban đầu
+
+Các ghi chú dưới đây thuộc lần bàn giao trước. Xem [kết quả kiểm tra trên Windows với Ollama và GPU](STABILIZATION.md) để biết phạm vi đã đo sau đó.
 
 - Chưa chạy eval trên máy Windows có Ollama/GPU sau thay đổi (môi trường kiểm thử không có Ollama) → **không có số mới**.
 - RAM thật của máy chưa xác minh.

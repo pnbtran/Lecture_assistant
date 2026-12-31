@@ -1,0 +1,38 @@
+name: Windows tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_HOST: "127.0.0.1:11434"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies only
+        run: >-
+          python -m pip --isolated --disable-pip-version-check install
+          --only-binary=:all: --constraint requirements-lock.txt
+          numpy requests openpyxl pypdf pillow pymorphy3 pymorphy3-dicts-ru wordfreq
+      - run: python -m pip check
+      - name: Run synthetic tests with mocked inference
+        run: python -B -m unittest discover -s tests
+      - name: Check offline recovery
+        run: python -B app/recovery.py

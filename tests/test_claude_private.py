@@ -27,7 +27,7 @@ original_transcribe = lt.transcribe
 
 class Private(unittest.TestCase):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "project"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve(strict=True) / "project"
         self.audio = root / "data/lectures/DO-NOT-SEND-SUBJECT/SECRET-FILE.wav"
         self.audio.parent.mkdir(parents=True)
         self.audio.write_bytes(b"RAW-AUDIO")

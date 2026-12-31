@@ -17,9 +17,14 @@ Lịch học (tuỳ chọn) cho "к следующему занятию": data\\
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+FILE = "lecture_dates.json"
+_LOCK = threading.Lock()
 
 
 def load_json(path: Path) -> dict:
@@ -95,9 +100,18 @@ def next_class(subject: str, after: date, schedule: dict) -> date | None:
     return None
 
 
+def declared_for(declared: dict, subject: str, doc: str) -> dict:
+    """Ngày bạn khai cho đúng bài này. Khoá "<môn>/<bài>" (khi hai môn có bài trùng tên) ưu tiên hơn "<bài>"."""
+    for key in (f"{subject}/{doc}", doc):
+        if key in declared:
+            return {doc: declared[key]}
+    return {}
+
+
 def table(data: Path) -> list[dict]:
-    """Bảng ngày của mọi bài đã phiên âm (để xem/khai báo khi mâu thuẫn)."""
-    declared = load_json(data / "lecture_dates.json")
+    """Bảng ngày của mọi bài đã phiên âm (để xem/khai báo khi mâu thuẫn). Bỏ thư mục thử nghiệm như chỉ mục."""
+    import rag
+    declared = load_json(data / FILE)
     out = []
     lo = data / "lecture_out"
     if not lo.is_dir():
@@ -105,7 +119,100 @@ def table(data: Path) -> list[dict]:
     for meta_p in sorted(lo.rglob("*.meta.json")):
         doc = meta_p.name[:-len(".meta.json")]
         rel = meta_p.relative_to(lo).parts
+        if any(rag.SKIP_DIR.match(x) for x in rel[:-1]):
+            continue
         subject = rel[0] if len(rel) > 2 else ""
-        r = resolve(doc, load_json(meta_p), declared)
-        out.append({"doc": doc, "subject": subject, **r, "date": r["date"].isoformat() if r["date"] else None})
+        meta = load_json(meta_p)
+        r = resolve(doc, meta, declared_for(declared, subject, doc))
+        if r["basis"] == "declared":                # vẫn cho xem hai ngày gốc để bạn kiểm lại điều đã khai
+            r["candidates"] = resolve(doc, meta)["candidates"]
+        out.append({"id": f"{subject}/{doc}", "dir": meta_p.parent.relative_to(data).as_posix(), "doc": doc,
+                    "subject": subject, **r, "date": r["date"].isoformat() if r["date"] else None})
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Một nguồn ngày duy nhất cho hỏi đáp, bộ lọc, thư viện, ôn tập và nhiệm vụ (v2.16)
+# --------------------------------------------------------------------------- #
+
+class DateBook:
+    """Tra ngày theo THƯ MỤC của bài (chính xác) hoặc theo tên bài. Trùng tên mà khác ngày -> mâu thuẫn, không chọn hộ."""
+
+    def __init__(self, rows: list[dict]):
+        self.rows = rows
+        self._dir = {r["dir"]: r for r in rows}
+        self._doc: dict[str, list[dict]] = {}
+        for r in rows:
+            self._doc.setdefault(r["doc"], []).append(r)
+
+    def info(self, doc: str, file: str = "") -> dict:
+        r = self._dir.get(file.replace("\\", "/").rpartition("/")[0]) if file else None
+        if r is not None:
+            return r
+        same = self._doc.get(doc, [])
+        if same:
+            if len({(x["status"], x["date"]) for x in same}) == 1:
+                return same[0]
+            return {"date": None, "basis": None, "status": "conflict", "year_inferred": False, "candidates": {}}
+        r = resolve(doc, None)                      # tài liệu không còn metadata: chỉ có tên tệp, như trước v2.16
+        return {**r, "date": r["date"].isoformat() if r["date"] else None}
+
+    def date(self, doc: str, file: str = "") -> date | None:
+        d = self.info(doc, file)["date"]
+        return date.fromisoformat(d) if d else None
+
+
+_BOOKS: dict[str, tuple] = {}
+
+
+def book(data: Path) -> DateBook:
+    """Bảng tra, dựng lại khi tệp khai báo hoặc metadata của bài nào đó đổi. Chỉ đọc."""
+    def stat(p):
+        try:
+            st = p.stat()
+            return str(p), st.st_mtime_ns, st.st_size
+        except OSError:
+            return str(p), 0, 0
+    lo = data / "lecture_out"
+    metas = sorted(lo.rglob("*.meta.json")) if lo.is_dir() else []
+    sig = (date.today(), stat(data / FILE), tuple(map(stat, metas)))
+    hit = _BOOKS.get(str(data))
+    if not hit or hit[0] != sig:
+        hit = _BOOKS[str(data)] = (sig, DateBook(table(data)))
+    return hit[1]
+
+
+def declare(data: Path, lesson: str, day: str | None) -> dict:
+    """Ghi ngày bạn xác nhận vào data\\lecture_dates.json (None = bỏ khai báo). KHÔNG sửa tên tệp hay metadata gốc."""
+    if not isinstance(lesson, str) or not (day is None or isinstance(day, str)):
+        raise ValueError("Yêu cầu không hợp lệ.")
+    if day is not None:
+        try:
+            d = date.fromisoformat(day) if re.fullmatch(r"\d{4}-\d\d-\d\d", day) else None
+        except ValueError:
+            d = None
+        if d is None or not date(2015, 1, 1) <= d <= date.today() + timedelta(days=1):
+            raise ValueError("Ngày không hợp lệ.")
+    p = data / FILE
+    with _LOCK:
+        rows = table(data)
+        row = next((r for r in rows if r["id"] == lesson), None)
+        if not row:
+            raise ValueError("Không có bài này.")
+        try:
+            known = json.loads(p.read_text("utf-8-sig")) if p.exists() else {}
+        except ValueError:
+            known = None
+        if not isinstance(known, dict):
+            raise OSError("Tệp khai báo ngày hỏng")          # không ghi đè tệp bạn tự viết
+        alone = sum(r["doc"] == row["doc"] for r in rows) == 1
+        known.pop(row["id"], None)
+        if alone:
+            known.pop(row["doc"], None)
+        if day is not None:
+            known[row["doc"] if alone else row["id"]] = day
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps(known, ensure_ascii=False, indent=1), "utf-8")
+        os.replace(tmp, p)
+    return next(r for r in table(data) if r["id"] == lesson)

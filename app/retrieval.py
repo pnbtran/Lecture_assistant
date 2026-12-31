@@ -84,10 +84,11 @@ class Filters:
             or self.subject is not None or bool(self.exclude_files)
 
 
-def metadata_mask(chunks: list[dict], f: Filters, subject_of, doc_date) -> np.ndarray:
-    """True = được phép. Lọc theo ngày: tài liệu KHÔNG có ngày bị loại khi bộ lọc ngày bật (báo rõ trong UI)."""
+def metadata_mask(chunks: list[dict], f: Filters, subject_of, doc_date, date_of=None) -> np.ndarray:
+    """True = được phép. Lọc theo ngày: tài liệu KHÔNG có ngày bị loại khi bộ lọc ngày bật (báo rõ trong UI).
+    date_of(đoạn) nếu có thì thay doc_date(tên): biết cả thư mục của bài và ngày mâu thuẫn (lecture_dates.DateBook)."""
     allowed = np.ones(len(chunks), dtype=bool)
-    date_cache: dict[str, object] = {}
+    date_cache: dict[tuple, object] = {}
     for i, c in enumerate(chunks):
         if f.kinds and c["kind"] not in f.kinds:
             allowed[i] = False
@@ -101,12 +102,37 @@ def metadata_mask(chunks: list[dict], f: Filters, subject_of, doc_date) -> np.nd
             if c["kind"] not in ("lecture", "summary", "board"):
                 allowed[i] = False
                 continue
-            if c["doc"] not in date_cache:
-                date_cache[c["doc"]] = doc_date(c["doc"])
-            d = date_cache[c["doc"]]
+            key = (c["doc"], c.get("file") if date_of else None)
+            if key not in date_cache:
+                date_cache[key] = date_of(c) if date_of else doc_date(c["doc"])
+            d = date_cache[key]
             if d is None or (f.date_from and d < f.date_from) or (f.date_to and d > f.date_to):
                 allowed[i] = False
     return allowed
+
+
+def date_exclusions(chunks: list[dict], f: Filters, subject_of, info_of) -> dict:
+    """Khi bộ lọc ngày bật: bài nào bị bỏ vì KHÔNG RÕ ngày (khác với bài có ngày nằm ngoài khoảng).
+    Chỉ xét tài liệu đã qua các bộ lọc khác. info_of(đoạn) -> dòng của lecture_dates.table."""
+    ok = metadata_mask(chunks, replace(f, date_from=None, date_to=None), subject_of, lambda _: None)
+    out: dict = {"conflict": [], "unknown": [], "other": 0}
+    seen, other = set(), set()
+    for c, passed in zip(chunks, ok):
+        if not passed:
+            continue
+        if c["kind"] not in ("lecture", "summary", "board"):
+            other.add(c.get("file") or c["doc"])
+            continue
+        subj = subject_of(c.get("file", ""))
+        if (subj, c["doc"]) in seen:
+            continue
+        seen.add((subj, c["doc"]))
+        r = info_of(c)
+        if r["status"] != "ok":
+            out[r["status"]].append({"doc": c["doc"], "subject": subj, **{k: (r.get("candidates") or {}).get(k)
+                                                                         for k in ("filename", "recorded")}})
+    out["other"] = len(other)
+    return out
 
 
 # --------------------------------------------------------------------------- #

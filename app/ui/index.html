@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trợ lý bài giảng · 2.17.2-dev</title>
+<style>
+@@STYLE@@</style></head><body>
+<header class="mast"><div class="bar">
+  <h1><span class="mark"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15"/></svg></span>Trợ lý bài giảng</h1>
+  <nav class="tabs" aria-label="Khu vực học tập">
+    <button id="tabAsk" class="on" aria-pressed="true" aria-controls="paneAsk"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M6 18H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 4z M7 8h10M7 12h6"/></svg>Hỏi đáp</button>
+    <button id="tabTasks" aria-pressed="false" aria-controls="paneTasks"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M8 4H4v17h16V4h-4M8 2h8v5H8zM8 14l3 3 5-6"/></svg>Nhiệm vụ học tập</button>
+    <button id="tabLog" aria-pressed="false" aria-controls="paneLog"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M4 3h16v18H4zM12 3v18M7 8h2M7 12h2M15 8h2M15 12h2"/></svg>Đọc bài giảng</button>
+    <button id="tabStudy" aria-pressed="false" aria-controls="paneStudy"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M7 3h13v14H7zM17 17v4H4V7h3M11 8h5M11 12h5"/></svg>Ôn tập</button>
+  </nav>
+  <span class="local"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M2 4h20v13H2zM9 21h6M12 17v4"/></svg>Trên máy này</span>
+</div></header>
+<div class="wrap">
+<main>
+  <div class="player" id="player" hidden role="region" aria-label="Nghe lại bài giảng">
+    <div><div class="now" id="now"></div><div id="soundError" role="alert"></div></div>
+    <audio id="audio" controls preload="none"></audio>
+    <div class="transport">
+      <button id="rewind" aria-label="Lùi 5 giây">−5 s</button>
+      <button id="replay">Nghe lại</button>
+      <button id="forward" aria-label="Tiến 5 giây">+5 s</button>
+      <select id="rate" aria-label="Tốc độ phát"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+    </div>
+    <button id="closeAudio" aria-label="Dừng và đóng trình phát">✕</button>
+  </div>
+  <section id="paneStudy" hidden>
+    <h2 class="heading">Ôn tập</h2>
+    <p class="intro">Từ vựng và sơ đồ rút từ tóm tắt máy của bài giảng. Nghĩa có thể sai: sửa hoặc ẩn thẻ, và mở lời giảng gốc để đối chiếu.</p>
+    <div class="card"><div class="logbar">
+      <label>Môn <select id="stSubj"></select></label>
+      <div class="seg" id="stView" role="group" aria-label="Kiểu ôn tập"><button data-v="map" aria-pressed="true">Sơ đồ tư duy</button><button data-v="cards" aria-pressed="false">Thẻ từ vựng</button><button data-v="deep" aria-pressed="false">Thẻ khái niệm</button><button data-v="quiz" aria-pressed="false">Quiz</button><button data-v="list" aria-pressed="false">Danh sách từ</button></div>
+      <label>Bài <select id="stLesson"></select></label>
+    </div><div class="err" id="stErr" role="alert"></div></div>
+    <div id="stMap"></div>
+    <div class="card" id="stGen" hidden><div class="logbar"><button class="primary" id="genGo">Tạo thẻ cho bài này</button><span id="genInfo" class="muted" role="status"></span></div></div>
+    <div id="stQuiz" hidden></div>
+    <div id="stCards" hidden>
+      <div class="logbar">
+        <div class="seg" id="fcDir" role="group" aria-label="Chiều hỏi"><button data-d="ru" aria-pressed="true">Nga → Việt</button><button data-d="vi" aria-pressed="false">Việt → Nga</button></div>
+        <button id="fcMix">Trộn thẻ</button>
+        <label><input type="checkbox" id="fcNew"> chỉ thẻ chưa thuộc</label>
+        <label id="fcNumBox" hidden><input type="checkbox" id="fcNum"> <span id="fcNumText">chỉ thẻ cần đối chiếu số liệu</span></label>
+        <button id="fcAll" hidden></button>
+      </div>
+      <div class="meter"><i id="fcBar"></i></div>
+      <div class="fcinfo"><span id="fcPos"></span><span id="fcKnown"></span></div>
+      <div id="fcBox"></div>
+    </div>
+    <div class="card" id="stList" hidden></div>
+  </section>
+  <section id="paneLog" hidden>
+    <h2 class="heading">Đọc lại bài giảng</h2>
+    <p class="intro">Toàn bộ lời giảng theo thời gian trên lớp. Bấm mốc giờ để nghe đúng đoạn đó.</p>
+    <div class="card">
+      <div class="logbar">
+        <label>Bài <select id="logPick"></select></label>
+        <div class="seg" id="logView" role="group" aria-label="Nội dung hiển thị"><button data-view="text" aria-pressed="true">Lời giảng</button><button data-view="sum" aria-pressed="false">Tóm tắt</button></div>
+        <div class="seg onlytext" id="logMode" role="group" aria-label="Ngôn ngữ hiển thị"><button data-mode="both" aria-pressed="true">Song ngữ</button><button data-mode="ru" aria-pressed="false">Tiếng Nga</button><button data-mode="vi" aria-pressed="false">Tiếng Việt</button></div>
+        <label id="logClockBox" class="onlytext" title="Theo giờ bắt đầu ghi lưu trong tệp ghi âm"><input type="checkbox" id="logClock"> giờ thật trên lớp</label>
+        <label class="onlytext"><input type="checkbox" id="logFollow" checked> cuộn theo âm thanh</label>
+        <label class="onlytext" title="Cờ do máy tính theo luật, là gợi ý nghe lại, không phải kết luận"><input type="checkbox" id="logCheck"> chỉ chỗ cần kiểm tra <span id="logCheckN"></span></label>
+        <input id="logFind" class="onlytext" type="search" placeholder="Tìm trong bài…" aria-label="Tìm trong bài">
+      </div>
+      <div id="logTr" class="onlytext"><button class="primary" id="logGo">Dịch sang tiếng Việt</button><button id="logStop" hidden>Dừng dịch</button><span id="logInfo" class="muted" role="status"></span></div>
+      <div class="err" id="logErr" role="alert"></div>
+    </div>
+    <div class="card" id="logSum" hidden></div>
+    <div class="card onlytext" id="logRows" data-mode="both"><span class="muted">Đang tải…</span></div>
+  </section>
+  <section id="paneTasks" hidden>
+    <h2 class="heading">Nhiệm vụ học tập</h2>
+    <div class="card">
+      <div class="opts" style="margin-top:0">
+        <label>Môn <select id="tSubj"><option value="__all__">tất cả các môn</option></select></label>
+        <label>Trạng thái <select id="tStatus"><option value="">tất cả</option><option value="pending">chưa xác nhận</option><option value="confirmed">đã xác nhận</option><option value="edited">đã sửa</option><option value="rejected">đã từ chối</option></select></label>
+        <label>Hạn <select id="tDue"><option value="">tất cả</option><option value="week">7 ngày tới</option><option value="overdue">quá hạn (chưa xong)</option><option value="none">chưa có hạn cụ thể</option></select></label>
+        <label>Tiến độ <select id="tComp"><option value="">tất cả</option><option value="open">chưa xong</option><option value="done">đã xong</option></select></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="tScan">Quét lại bài giảng</button>
+        <a href="/api/assignments/export.md" download><button type="button">Xuất Markdown</button></a>
+        <a href="/api/assignments/export.ics" download title="Chỉ nhiệm vụ đã xác nhận có hạn cụ thể. Tệp nằm trên máy bạn — không tự thêm vào lịch nào."><button type="button">Xuất lịch (.ics)</button></a>
+        <button id="tAddOpen">Thêm nhiệm vụ bị sót</button>
+      </div>
+      <div id="tAdd" hidden style="margin-top:8px">
+        <input id="tAddTitle" placeholder="Tiêu đề (bắt buộc)"> <input id="tAddLec" placeholder="Bài giảng (tên file)">
+        <input id="tAddDue" type="date" title="Hạn (nếu biết)"> <textarea id="tAddDesc" placeholder="Mô tả / câu gốc"></textarea>
+        <button id="tAddSave">Lưu</button>
+      </div>
+      <p class="muted" style="margin:8px 0 0">Phát hiện bằng luật từ bản phiên âm. Mọi mục là <b>gợi ý</b> cho tới khi bạn xác nhận; hạn chỉ được quy đổi từ ngày bài giảng. Không gửi email, không tạo lịch bên ngoài, không tự đánh dấu hoàn thành.</p>
+      <div class="err" id="tErr"></div>
+    </div>
+    <div class="card"><details id="dateBox"><summary>Ngày bài giảng<span id="dateSum" class="muted"></span></summary>
+      <p class="muted" style="margin:0 0 8px">Ngày dùng cho bộ lọc, trích dẫn và hạn nộp. Khi tên tệp và bản ghi âm nêu hai ngày khác nhau, ứng dụng không tự chọn. Ngày bạn xác nhận được lưu riêng, tên tệp và bản ghi gốc không đổi.</p>
+      <div class="err" id="dateErr" role="alert"></div><div id="dateMsg" class="muted" role="status"></div>
+      <div id="tDates"></div></details></div>
+    <div class="card"><div id="tList" class="muted">Đang tải…</div></div>
+  </section>
+  <section id="paneAsk">
+    <button id="newQuestion">＋ Hỏi tiếp</button>
+    <div id="questionBox">
+    <div id="welcome" hidden>
+      <div><h2>Tạo chỉ mục đầu tiên</h2>
+      <p>Thêm bài giảng hoặc tài liệu theo môn, rồi tạo chỉ mục để tìm câu trả lời kèm nguồn.</p>
+      <button id="firstIndex" class="primary"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6"/></svg>Cập nhật chỉ mục</button></div>
+      <svg class="books" viewBox="0 0 240 158" aria-hidden="true" fill="none">
+<ellipse cx="120" cy="134" rx="100" ry="10" fill="#addad0"/>
+<g stroke="#155b55" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+<g transform="rotate(10 165 70)"><rect x="121" y="17" width="74" height="100" rx="6" fill="#7cc7b6"/>
+<rect x="115" y="13" width="74" height="100" rx="6" fill="#fffef8"/>
+<path d="M129 33h21m-21 10h46m-46 9h36m-36 10h40" stroke="#68a898"/><path d="M159 12v20l7-5 7 5V12" fill="#fbb660"/></g>
+<path d="M46 108h132v26H46a13 13 0 0 1 0-26Z" fill="#20796e"/>
+<path d="M49 113h129q-5 8 0 16H49a8 8 0 1 1 0-16Z" fill="#fffef7"/>
+<path d="M62 121h108" stroke="#9bc3b8"/>
+<path d="M63 83h123a13 13 0 0 1 0 26H63Z" fill="#f5b463"/>
+<path d="M63 88h122a8 8 0 0 1 0 16H63q5-8 0-16Z" fill="#fffef7"/>
+<path d="M72 96h94" stroke="#d1b68c"/>
+<path d="M90 91h14v24l-7-5-7 5Z" fill="#ec8258"/>
+<circle cx="86" cy="60" r="34" fill="#e7fffb" fill-opacity=".9"/>
+<circle cx="86" cy="60" r="28" stroke="#69b9ab"/>
+<path d="m61 84-22 23a5 5 0 0 1-8-8l23-22Z" fill="#174b4a"/>
+<path d="M70 49h33M70 59h25M70 69h16" stroke-width="3"/>
+<path d="M31 32v16m-8-8h16m171 17v14m-7-7h14M53 12v8m-4-4h8" stroke="#359989"/>
+</g></svg>
+
+    </div>
+    <h2 class="heading"><label for="q">Bạn muốn hỏi gì?</label></h2>
+    <p class="intro">Hỏi bằng tiếng Việt hoặc tiếng Nga. Mở trích dẫn để xem nguồn và nghe lại bài giảng.</p>
+    <div class="card compose">
+      <div class="scope"><label>Môn <select id="subj"><option value="__all__">tất cả các môn</option></select></label><label>Trả lời <select id="lang"><option value="vi">tiếng Việt</option><option value="ru">tiếng Nga</option></select></label></div>
+      <textarea id="q" placeholder="Ví dụ: Điều kiện biên tự nhiên là gì?"></textarea>
+      <div class="sendrow"><span class="muted">Shift + Enter để xuống dòng</span><span id="busy" role="status" class="muted"></span>
+        <button class="primary" id="ask">Gửi câu hỏi<svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button></div>
+      <details id="refine"><summary><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z"/></svg>Bộ lọc và tùy chọn <span id="filterCount"></span></summary>
+        <div class="opts fields"><label>Chỉ tìm trong <select id="doc"><option value="">tất cả tài liệu</option></select></label><label>Loại nguồn <select id="kind"><option value="">tất cả</option><option value="lecture">lời giảng</option><option value="summary">tóm tắt máy</option><option value="pdf">PDF</option><option value="table">bảng tính</option><option value="board">ảnh bảng</option><option value="note">ghi chú</option></select></label><label>Từ ngày <input type="date" id="dfrom"></label><label>Đến ngày <input type="date" id="dto"></label></div>
+        <div class="opts checks"><label><input type="checkbox" id="check" checked> kiểm tra chéo</label><label><input type="checkbox" id="strict"> bỏ câu không có nguồn</label><label><input type="checkbox" id="second"> ý kiến thứ hai</label></div>
+      </details>
+      <div class="opts remember"><label><input type="checkbox" id="save"> Lưu câu hỏi và trả lời trên máy</label></div>
+      <div class="err" role="alert" id="err"></div>
+    </div>
+    <div class="tools"><button id="btnTask"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M5 2h10l4 4v15H5zM14 2v6h5M8 12h8M8 16h5"/></svg>Phân tích đề</button></div>
+  </div>
+  <div id="result" tabindex="-1"></div>
+  </section>
+</main>
+<aside>
+  <div class="card" id="reader" hidden tabindex="-1">
+    <h2><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15"/></svg>Trích đoạn gốc</h2>
+    <div id="sourceTabs" aria-label="Chọn nguồn"></div>
+    <div id="evidence" aria-live="polite"></div>
+    <button id="toAnswer">← Về câu trả lời</button>
+  </div>
+  <div class="card">
+    <h2><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M2 6q0-2 2-2h6l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM3 10h18"/></svg>Kho tài liệu</h2>
+    <div id="docinfo" class="muted">Đang tải…</div>
+    <div class="doclist" id="docs"></div>
+    <div class="actions">
+      <button id="btnIndex"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6"/></svg>Cập nhật chỉ mục</button>
+      <button id="btnProc"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 10v4m5-9v14m4-17v20m4-16v12m5-8v4"/></svg>Xử lý bài giảng mới</button>
+      <button id="btnExam" title="Câu hỏi + đáp án + phút thầy nói cho môn đang chọn -> data\\exam\\&lt;môn&gt;_on_thi.html (mở được trên điện thoại)"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M2 9l10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v8"/></svg>Tạo bộ ôn thi</button>
+      <label title="Thả file ghi âm vào data\\lectures\\<môn>; chép xong ~2 phút app tự phiên âm, tóm tắt, cập nhật chỉ mục"><input type="checkbox" id="auto"> tự xử lý ghi âm mới</label>
+    </div>
+    <details class="guide"><summary>Đặt tài liệu ở đâu?</summary><div class="muted">Mỗi môn một thư mục con: <code>data\lectures\&lt;môn&gt;</code>, <code>data\papers\&lt;môn&gt;</code>, <code>data\notes\&lt;môn&gt;</code>. Ảnh bảng: <code>data\boards\&lt;môn&gt;\&lt;tên bài&gt;</code>. Sửa thuật ngữ: <code>data\glossary\&lt;môn&gt;.txt</code>.</div></details>
+    <div class="log" id="log" style="display:none"></div>
+  </div>
+  <div class="card"><h2><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2"/></svg>Câu hỏi gần đây</h2><div class="hist" id="hist"><span class="muted">Câu hỏi bạn chọn lưu sẽ xuất hiện ở đây.</span></div></div>
+</aside>
+</div>
+<script>
+@@SCRIPT@@</script></body></html>
