@@ -40,15 +40,15 @@ def run(data: Path, subject: str, lang: str, pending: list[Path] | None = None, 
         force=False, batch_size=8, normalize=False, no_vad=False, vad_threshold=0.25, no_preemph=False,
         strict_conf=False)
     failed = False
-    for i, p in enumerate(files, 1):
-        progress.report("lesson", i, len(files))
-        try:
-            rag.checked_source(data, p.relative_to(data))
-            lt.process(p, a)
-        except Exception as e:
-            failed = True
-            print(f"[!] Lỗi với bài {i}: {type(e).__name__}")
-    lt._MODEL_CACHE.clear()          # trả VRAM cho Ollama
+    with lt.model_session():
+        for i, p in enumerate(files, 1):
+            progress.report("lesson", i, len(files))
+            try:
+                rag.checked_source(data, p.relative_to(data))
+                lt.process(p, a)
+            except Exception as e:
+                failed = True
+                print(f"[!] Lỗi với bài {i}: {type(e).__name__}")
     if on_transcribed is not None:
         on_transcribed()
     config = settings() if settings is not None else read_settings(data / "settings.json")

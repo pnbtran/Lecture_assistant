@@ -25,6 +25,9 @@ from lecture_terms import (
 )
 
 import argparse
+import gc
+import threading
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -98,6 +101,7 @@ HALLUCINATION_RE = re.compile(
 )
 
 _MODEL_CACHE: dict = {}
+_MODEL_LOCK = threading.RLock()
 VAD = {"threshold": 0.25, "min_silence_duration_ms": 1500, "speech_pad_ms": 600}      # mặc định của phiên âm
 
 
@@ -157,7 +161,30 @@ def pick_device(args) -> tuple[str, str]:
     return device, compute
 
 
+def release_model() -> None:
+    """Bỏ tham chiếu của cache. CUDA có thể vẫn giữ bộ nhớ của tiến trình."""
+    with _MODEL_LOCK:
+        if _MODEL_CACHE:
+            _MODEL_CACHE.clear()
+            gc.collect()
+
+
+@contextmanager
+def model_session():
+    """Giữ quyền dùng Whisper cho một lượt xử lý, kể cả khi đổi model."""
+    with _MODEL_LOCK:
+        try:
+            yield
+        finally:
+            release_model()
+
+
 def get_model(args):
+    with _MODEL_LOCK:
+        return _get_model(args)
+
+
+def _get_model(args):
     device, compute = pick_device(args)
     key = (args.model, device, compute, args.model_dir, args.threads)
     if key not in _MODEL_CACHE:
@@ -166,7 +193,7 @@ def get_model(args):
         log(f"[1/4] Nạp model Whisper '{args.model}' ({device}, {compute}) "
             f"— chỉ dùng model có sẵn")
         # Chỉ giữ một model Whisper khi đổi cấu hình trên GPU 8 GB.
-        _MODEL_CACHE.clear()
+        release_model()
         _MODEL_CACHE[key] = WhisperModel(
             args.model, device=device, compute_type=compute,
             cpu_threads=args.threads, local_files_only=True, download_root=args.model_dir,
@@ -946,10 +973,8 @@ def process(audio: Path, args) -> None:
 
     summ = None
     llm = choose_llm(args)
-    if llm and llm.kind == "ollama" and _MODEL_CACHE:
-        _MODEL_CACHE.clear()            # nhả ~3 GB VRAM của Whisper để Qwen chạy trọn trên GPU
-        import gc
-        gc.collect()
+    if llm and llm.kind == "ollama":
+        release_model()
     summary_failed = False
     if llm:
         try:
@@ -1074,16 +1099,17 @@ def main() -> None:
             log("Không tìm thấy tệp đầu vào.")
     if len(files) > 1:
         log(f"Tìm thấy {len(files)} file — bài nào đã xong sẽ được bỏ qua.")
-    for i, p in enumerate(files, 1):
-        if len(files) > 1:
-            log(f"\n##### Bài {i}/{len(files)}")
-        try:
-            process(p, args)
-        except KeyboardInterrupt:
-            raise
-        except Exception as e:               # một bài lỗi không làm dừng cả loạt
-            failed = True
-            log(f"[!] Lỗi khi xử lý bài {i}/{len(files)}: {type(e).__name__}")
+    with model_session():
+        for i, p in enumerate(files, 1):
+            if len(files) > 1:
+                log(f"\n##### Bài {i}/{len(files)}")
+            try:
+                process(p, args)
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:               # một bài lỗi không làm dừng cả loạt
+                failed = True
+                log(f"[!] Lỗi khi xử lý bài {i}/{len(files)}: {type(e).__name__}")
     if failed:
         raise SystemExit(1)
 

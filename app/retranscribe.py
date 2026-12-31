@@ -7,9 +7,9 @@ Chạy trên máy, dùng model Whisper có sẵn. Trước khi nạp, yêu cầu
 from __future__ import annotations
 
 import argparse
-import gc
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import integrity
@@ -65,9 +65,16 @@ def free_gpu() -> None:
         pass
 
 
+@contextmanager
+def retry_session():
+    """Nhả Ollama trước khi bắt đầu đo tài nguyên của Whisper."""
+    with lt.model_session():
+        free_gpu()
+        yield
+
+
 def release() -> None:
-    lt._MODEL_CACHE.clear()
-    gc.collect()
+    lt.release_model()
 
 
 def load_audio(path: Path):
@@ -142,8 +149,7 @@ def check_span(start, end, duration) -> tuple[float, float]:
 def run(seg_path: Path, audio: Path, start: float, end: float, duration: float | None = None, args=None) -> dict:
     start, end = check_span(start, end, duration)
     review.tries(seg_path)                               # tệp cũ hỏng thì dừng trước khi tốn GPU
-    free_gpu()
-    try:
+    with retry_session():
         args = args or default_args()
         model, device = lt.get_model(args)
         raw, wav = load_audio(audio)
@@ -152,7 +158,5 @@ def run(seg_path: Path, audio: Path, start: float, end: float, duration: float |
         item = {"start": start, "end": end, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": args.model,
                 "device": device, "candidates": compare(model, wav, start, end)}
         model = None
-    finally:
-        release()
     review.add_try(seg_path, item)
     return item
