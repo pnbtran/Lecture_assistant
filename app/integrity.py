@@ -170,12 +170,16 @@ def main() -> None:
     import lecture_tool as lt
     import rag
     import transcript
-    import app
+    import lecture_media
     argparse.ArgumentParser(description="Đo âm lượng và đếm đoạn cần kiểm tra. Không gọi model, không sửa bản gốc.").parse_args()
     data = rag.default_data_dir()
     for i, (k, p) in enumerate(transcript._files(data).items(), 1):
         act = load_levels(p)
-        audio = app.audio_for(transcript._stem(p)) if not act else None
+        audio = None
+        if not act:
+            lesson = lecture_media.resolve(data, transcript._stem(p), transcript._subject(k),
+                                           p.relative_to(data).as_posix())
+            audio = lesson.audio() if lesson else None
         if audio:
             from faster_whisper import decode_audio
             wav = decode_audio(str(audio), sampling_rate=SR)
