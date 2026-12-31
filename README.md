@@ -6,6 +6,8 @@ Trợ lý học tập trên Windows cho các môn giảng bằng tiếng Nga. �
 
 Cần Python 3.12 trong runtime của dự án, Whisper và các mô hình Ollama đã chuẩn bị trên máy. Trình cài `setup.ps1` đang bị khóa. Nếu thiếu mô hình, kiểm tra môi trường trước khi dùng học liệu riêng.
 
+Trước khi mở lần đầu, kiểm tra thư mục `data/` nằm cạnh `app/`. Với bản cài mới chưa có dữ liệu, tạo thư mục `data/` trống nếu còn thiếu. Nếu trước đây đã có bài giảng mà thư mục biến mất, kiểm tra lại vị trí dự án và bản sao lưu trước khi tiếp tục.
+
 1. Chạy `start_assistant.bat` và dùng tab trình duyệt tự mở. Giao diện chỉ nghe trên máy này tại `127.0.0.1:8765`.
 2. Chép ghi âm vào `data/lectures/<môn>/`. Đặt ngày ở đầu tên tệp theo dạng `YYMMDD_<môn>.m4a` để trợ lý tính hạn từ ngày học.
 3. Chọn **Xử lý bài giảng mới** nếu chưa bật tự xử lý. Lần đầu sử dụng hoặc sau khi thêm tài liệu, chọn **Cập nhật chỉ mục**.
@@ -42,6 +44,7 @@ Chọn **Tạo bộ ôn thi** để tạo thẻ HTML và tệp TSV. Kiểm tra t
 
 | Hiện tượng | Kiểm tra |
 |---|---|
+| Không lưu được tùy chọn tự xử lý | Kiểm tra thư mục `data/` và quyền ghi. Nếu ứng dụng báo cài đặt hỏng, giữ lại `data/settings.json` và kiểm tra bản sao lưu. Mở lại ứng dụng để xác nhận trạng thái trước khi thêm ghi âm. |
 | Có bản chép nhưng thiếu tóm tắt | Kiểm tra Ollama trên `127.0.0.1:11434` và mô hình cục bộ. |
 | Không tìm thấy bài vừa thêm | Kiểm tra môn, bỏ bộ lọc ngày rồi cập nhật chỉ mục. |
 | Phiên âm lại bằng `--force` cho kết quả kém hơn | Dừng xử lý. Cất bản hiện tại riêng, sao chép đúng cặp segments và meta cùng mốc `.bak-<giờ>` về tên gốc trên bản thử rồi cập nhật chỉ mục. Kiểm tra lại các bản sửa và tóm tắt. |

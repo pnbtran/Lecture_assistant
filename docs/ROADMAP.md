@@ -1,6 +1,8 @@
 # Lộ trình v2.13 → v3.0
 
-**Tạm dừng phát triển tính năng.** Ưu tiên các điều kiện nghiệm thu trong [đợt bảo trì 30/12/2026](STABILIZATION.md). Trạng thái trong các mục cũ thuộc từng mốc lịch sử.
+**Tạm dừng phát triển tính năng.** Đã hợp nhất Bảo trì II qua PR #18. Xem [kết quả và điều kiện nghiệm thu còn mở](STABILIZATION.md). Trước khi phát hành ổn định, ưu tiên kiểm tra bài dài sau gián đoạn, đối chiếu trích dẫn và phục hồi trên thiết bị độc lập.
+
+Sau nghiệm thu, ưu tiên từ điển cá nhân và thuật ngữ chuyên ngành Nga–Việt cho v2.18. Các mục bên dưới ghi lại kế hoạch và trạng thái ở từng thời điểm.
 
 Mỗi mục: **Vấn đề · Nguyên nhân · Giải pháp · File · Tài nguyên · Rủi ro · Kiểm thử · Nghiệm thu.**
 ID trong ngoặc tham chiếu `AUDIT_REPORT.md`. “Tài nguyên” là **ước tính trước khi đo** trừ khi ghi “đã đo”.

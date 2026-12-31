@@ -1,4 +1,21 @@
-# Lecture Assistant · Đợt ổn định và bảo trì 30/12/2026
+# Lecture Assistant · Ổn định và bảo trì
+
+## Bảo trì II · Kiểm tra sau PR #18
+
+**Quyết định ngày 01/01/2027** — Giữ bản tích hợp ở trạng thái thử nghiệm. Chưa đủ bằng chứng để gắn thẻ ổn định. Mốc đối chiếu là `ddf0625` trên `main`. Các số liệu ngày 30/12 ở phần sau thuộc đợt trước.
+
+| Phép kiểm tra | Kết quả và giới hạn |
+|---|---|
+| Windows, Python 3.12.16 | Chạy `python -B -m unittest discover -s tests` trên bản sao cách ly. Đạt 422/422, gồm 4 ca dùng công cụ sao lưu cục bộ ngoài repo. |
+| Giao diện | `node --check` đạt với cả 6 tệp JS. Đạt 15 ca MathML bằng bộ thử cục bộ ngoài repo. Chưa thao tác trực tiếp trên trình duyệt trong lượt này. |
+| Máy chủ | Khởi động hai lần trên cùng cổng loopback với thư mục dữ liệu trống. Đọc được trang và trạng thái qua HTTP. Máy chủ từ chối lần mở trùng cổng, mã mở phiên đã dùng và cookie của lần chạy trước. |
+| Cài đặt | Tắt tự xử lý, dừng tiến trình và mở lại. Trạng thái tắt được giữ. Nếu thiếu hẳn `data/`, lưu trả HTTP 500. Tạo riêng thư mục này trên bản thử mới rồi chạy lại thì đạt. Trình cài vẫn bị khóa. |
+| Phục hồi | `python -B app/recovery.py` trên dữ liệu giả lập cho kết quả full 3, delta 2, restored 4, rollback 3. Dữ liệu nguồn không đổi. |
+| GitHub | PR #18 đã hợp nhất. Ảnh chụp Code scanning trên `main` ghi nhận 0 cảnh báo mở. Theo dõi riêng Dependabot #1 về Pillow. |
+
+Lượt thử máy chủ dùng trực tiếp `app.main()` với bước mở trình duyệt được thay bằng trình nhận mã phiên trong bộ thử. Chưa kiểm tra đường khởi động BAT, Ollama và Whisper chạy đồng thời hay chất lượng phiên âm bài dài trong lượt này.
+
+## Bảo trì I · 30/12/2026
 
 ## Cập nhật sau khi tách các commit bảo trì
 
@@ -161,9 +178,11 @@ $testPy = Join-Path $venv 'Scripts\python.exe'
 
 Kiểm tra `--check-gpu` của `app/lecture_tool.py`, model cục bộ, một bài mẫu và nguồn trích trước khi trỏ `RA_PYTHON` của phiên thử sang môi trường mới. Không thay đổi runtime chung. Xem [cấu hình model](ARCHITECTURE.md).
 
-## Điều kiện còn mở
+## Điều kiện nghiệm thu sau Bảo trì II
 
-- [ ] Tích hợp thay đổi Pillow từ main, kiểm thử lại và rà soát từng nhóm. Kiểm tra tệp đưa vào Git, quét bí mật trước khi push, chạy CI, CodeQL và review trên đúng commit dự định hợp nhất.
+- [x] Hợp nhất các thay đổi bảo trì vào `main` qua PR #10 và #18.
+- [ ] Theo dõi Dependabot #1. Đối chiếu bản vá với phiên bản Pillow đã khóa và kiểm tra cài đặt Windows trước khi nâng cấp.
+- [ ] Kiểm tra trên bản sao bằng trình khởi động Windows, trình duyệt và mô hình cục bộ. Kiểm tra CI, CodeQL, nội dung đưa vào Git và review trên đúng commit dự định phát hành.
 - [ ] Duyệt bản chép tay có lời xa, nhiễu, dấu âm, số mũ, đơn vị và khoảng cuối. Tính WER/CER, nghe lại cụm chưa khớp và 4 khoảng mới được đánh dấu.
 - [ ] Chấm tay từng nhận định và nguồn trong các câu hỏi có đáp án chuẩn, thêm mẫu không đủ dữ liệu vào bộ đánh giá. Chưa coi chỉ báo tự động là xác nhận công thức đúng.
 - [ ] Chạy trọn một bài thật tới 3 giờ trên bản sao với checkpoint, mở lại sau gián đoạn, tạo báo cáo và lập chỉ mục. Đo lại lần mở lạnh, VRAM, thời gian, dung lượng và kiểm tra nội dung.
